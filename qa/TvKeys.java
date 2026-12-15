@@ -1,0 +1,223 @@
+package net.lumadsd.tv;
+import android.app.*;
+import android.content.*;
+import android.hardware.display.*;
+import android.graphics.*;
+import android.media.ImageReader;
+import android.media.Image;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+import java.io.*;
+
+/** Exercises the TV view hierarchy on a private display without injecting device input. */
+public class TvKeys extends Instrumentation {
+    static final int COUNT=6400;
+    Main m;
+    CollectionPage p;
+    VirtualDisplay display;
+    Presentation presenter;
+    ImageReader images;
+    Context host;
+    @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+    void log(String s){Bundle b=new Bundle();b.putString("stream",s+"\n");sendStatus(0,b);}
+    void check(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
+    void ui(Runnable r)throws Exception{
+        FutureTask<Void> job=new FutureTask<>(r,null);
+        runOnMainSync(job);job.get(4,TimeUnit.SECONDS);
+    }
+    void until(BooleanSupplier c,String label)throws Exception{
+        long end=SystemClock.elapsedRealtime()+10000;
+        boolean[] value={false};
+        do{ui(()->value[0]=c.getAsBoolean());if(value[0])return;Thread.sleep(100);}
+        while(SystemClock.elapsedRealtime()<end);
+        throw new AssertionError(label);
+    }
+    void seed()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).commit();
+        Catalog c=new Catalog(prefs);
+        c.save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        File dir=new File(host.getExternalFilesDir(null),"Music");dir.mkdirs();
+        for(int i=0;i<35;i++)new File(dir,"Track "+i+".flac").createNewFile();
+        File album=new File(dir,"Subfolder");album.mkdirs();
+        for(int i=0;i<26;i++)new File(album,"Test "+i+".flac").createNewFile();
+        try(Index ix=new Index(host)){
+            ix.db().beginTransaction();
+            try{
+                ix.remove("qa");
+                for(int i=0;i<COUNT;i++){
+                    Song s=new Song("qa","Song"+i+".flac");s.artist="演奏者 "+i%19;
+                    s.title="音乐选段 "+i;s.album="合辑 "+i%20;ix.put(s,1);
+                }
+                ix.db().setTransactionSuccessful();
+            }finally{ix.db().endTransaction();}
+        }
+    }
+    void launch()throws Exception{
+        ui(()->{
+            images=ImageReader.newInstance(1280,720,PixelFormat.RGBA_8888,3);
+            images.setOnImageAvailableListener(r->{try(Image image=r.acquireLatestImage()){}},new Handler(Looper.getMainLooper()));
+            display=host.getSystemService(DisplayManager.class).createVirtualDisplay("Luma QA",1280,720,213,
+                images.getSurface(),DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY|DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
+        });
+        int d=display.getDisplay().getDisplayId();
+        check(d>0,"virtual display");
+        Intent intent=new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+        ui(()->{
+            try{
+                presenter=new Presentation(host,display.getDisplay(),android.R.style.Theme_Material_NoActionBar_Fullscreen);
+                Context c=presenter.getContext();
+                android.content.pm.ActivityInfo info=host.getPackageManager().getActivityInfo(intent.getComponent(),0);
+                m=(Main)newActivity(Main.class,c,new Binder(),(Application)host.getApplicationContext(),intent,info,"QA",null,null,null);
+                m.setTheme(android.R.style.Theme_Material_NoActionBar_Fullscreen);
+                callActivityOnCreate(m,(Bundle)null);
+                presenter.setContentView(m.getWindow().getDecorView());
+                presenter.show();
+            }catch(Exception e){throw new RuntimeException(e);}
+        });
+        until(()->m.list.getChildCount()>1,"files");
+    }
+    void key(int code)throws Exception{
+        ui(()->{
+            // The test window isn't a foreground Activity. Exercise the app's Back handler
+            // and do the framework's default directional search for unhandled keys.
+            if(code==KeyEvent.KEYCODE_BACK){m.onBackPressed();return;}
+            boolean used=m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,code));
+            if(!used&&code>=19&&code<=22){
+                int dir=new int[]{View.FOCUS_UP,View.FOCUS_DOWN,View.FOCUS_LEFT,View.FOCUS_RIGHT}[code-19];
+                View next=m.getCurrentFocus().focusSearch(dir);
+                if(next!=null)next.requestFocus(dir);
+            }
+            m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,code));
+        });
+        Thread.sleep(190);
+    }
+    String focus(){
+        View v=m.getCurrentFocus();
+        return v==null?"null":v instanceof TextView?((TextView)v).getText().toString():v instanceof ListView?"list "+((ListView)v).getSelectedItemPosition():v.getClass().getName();
+    }
+    void expect(View v,String why)throws Exception{
+        ui(()->{log("expect="+why+" got="+focus()+" hint="+m.hint.getText());check(v.hasFocus(),why);});
+    }
+    void screenshot(String name)throws Exception{
+        ui(()->{
+            try(FileOutputStream file=host.openFileOutput(name+".png",0)){
+                View v=m.background;
+                Bitmap b=Bitmap.createBitmap(v.getWidth(),v.getHeight(),Bitmap.Config.ARGB_8888);
+                v.draw(new Canvas(b));b.compress(Bitmap.CompressFormat.PNG,100,file);b.recycle();
+            }catch(Exception e){throw new RuntimeException(e);}
+        });
+    }
+    void row(ListView list,int pos)throws Exception{
+        ui(()->{list.requestFocusFromTouch();list.setSelectionFromTop(pos,m.px(75));});
+        until(()->list.hasFocus()&&list.getSelectedItemPosition()==pos&&list.getSelectedView()!=null,"row "+pos);
+        Thread.sleep(160);
+    }
+    void same(ListView list,int pos,int y)throws Exception{
+        expect(list,"list");
+        ui(()->{
+            check(list.getSelectedItemPosition()==pos,"row "+pos);
+            View view=list.getSelectedView();
+            check(view!=null&&Math.abs(view.getTop()-y)<=2,"lost scroll offset "+y+" -> "+(view==null?-1:view.getTop()));
+        });
+    }
+    int y(ListView list)throws Exception{
+        int[] v={0};ui(()->v[0]=list.getSelectedView().getTop());return v[0];
+    }
+    void test()throws Exception{
+        final int left=KeyEvent.KEYCODE_DPAD_LEFT,right=KeyEvent.KEYCODE_DPAD_RIGHT,
+            down=KeyEvent.KEYCODE_DPAD_DOWN,up=KeyEvent.KEYCODE_DPAD_UP,back=KeyEvent.KEYCODE_BACK,
+            ok=KeyEvent.KEYCODE_DPAD_CENTER;
+        row(m.list,21);int initial=y(m.list);
+        key(left);expect(m.play,"playback");screenshot("file-left");
+        key(back);same(m.list,21,initial);
+        key(back);expect(m.setting,"source");key(down);same(m.list,21,initial);
+        ui(()->{
+            m.load("",null);
+            // The folder is still loading when the user changes panes.
+            if(m.list.hasFocus()){
+                m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,left));
+                m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,left));
+            }else m.play.requestFocus();
+            check(m.play.hasFocus(),"enter player during a folder read");
+        });
+        until(()->!m.loading&&m.list.getChildCount()>1,"reloaded files");
+        expect(m.play,"keep controls after a folder read");key(back);expect(m.list,"file list after reload");
+        int folder=m.entries.indexOf("Subfolder/");
+        check(folder>=0,"missing folder");row(m.list,folder);key(ok);
+        until(()->!m.loading&&!m.atRoot()&&m.list.getCount()==27,"open folder");
+        row(m.list,19);initial=y(m.list);
+        key(left);key(up);key(up);expect(m.setting,"source inside folder");key(down);same(m.list,19,initial);
+        key(back);until(()->!m.loading&&m.atRoot()&&m.list.getSelectedItemPosition()==folder,"folder parent");
+        ui(()->m.shelf.menu());p=m.shelf.page;
+        until(()->!p.loading&&p.rows.size()==COUNT&&p.list.getChildCount()>0,"library");
+        expect(p.list,"loaded into library");
+        row(p.list,4218);int top=y(p.list);screenshot("songs");
+        key(left);expect(m.play,"play");screenshot("controls");
+        key(back);same(p.list,4218,top);
+        key(back);expect(p.tabs[0],"songs tab");screenshot("categories");
+        key(down);same(p.list,4218,top);
+        key(back);key(back);
+        ui(()->check(focus().equals("曲库"),"top menu "+focus()));
+        screenshot("main-menu");
+        key(right);expect(m.setting,"music source in header");
+        key(down);same(p.list,4218,top);
+        key(back);key(right);expect(p.tabs[1],"folders tab");
+        key(down);same(p.list,4218,top);
+        key(back);key(back);
+        ui(()->p.refresh(true));
+        until(()->!p.loading,"refresh");
+        ui(()->check(focus().equals("曲库"),"refresh stole focus "+focus()));
+        key(down);same(p.list,4218,top);
+        ui(()->{m.queue.addAll(p.shown.subList(0,200));m.index=12;m.showQueue();});
+        until(()->!p.loading&&p.inQueue()&&p.rows.size()==200,"queue");
+        row(p.list,149);int qy=y(p.list);
+        key(left);key(up);key(up);ui(()->check(focus().equals("播放队列"),"queue menu"));key(down);same(p.list,149,qy);
+        key(back);same(p.list,4218,top);
+        ui(()->{
+            m.lyrics.lrc=Lrc.parse("[00:01]一\n[00:02]二\n[00:03]三\n[00:04]四");
+            m.lyrics.rows.notifyDataSetChanged();m.expand(true);
+        });
+        expect(m.lyrics.list,"lyrics");
+        key(left);expect(m.play,"lyrics to play");key(back);expect(m.lyrics.list,"play to lyrics");
+        key(back);same(p.list,4218,top);
+        key(left);key(up);expect(m.bar,"progress");screenshot("progress");
+        key(up);ui(()->check(focus().equals("曲库"),"top via left"));
+        key(down);same(p.list,4218,top);
+        key(left);key(right);key(right);expect(m.mode,"mode");key(right);same(p.list,4218,top);
+        key(back);key(right);key(right);expect(p.tabs[2],"choose albums");key(ok);
+        ui(()->check(p.state.type==2,"switched to albums"));
+        row(p.list,12);top=y(p.list);int albumTop=top;
+        key(back);expect(p.tabs[2],"albums");key(down);same(p.list,12,top);
+        key(ok);until(()->!p.history.isEmpty()&&p.rows.size()>101,"album");
+        row(p.list,101);top=y(p.list);
+        key(left);key(up);key(up);key(down);same(p.list,101,top);
+        key(back);same(p.list,12,albumTop);
+        ui(()->check(p.history.isEmpty()&&p.state.type==2&&p.list.getSelectedItemPosition()==12,"album state"));
+        ui(()->{p.search.setText("yyxd");p.focusList();});
+        row(p.list,303);top=y(p.list);
+        key(left);key(up);key(up);key(down);same(p.list,303,top);
+        key(back);ui(()->check(p.state.query.isEmpty(),"query cleared"));
+        ui(()->p.tab(0));row(p.list,COUNT-1);top=y(p.list);key(left);key(back);same(p.list,COUNT-1,top);
+        row(p.list,0);top=y(p.list);key(back);key(back);key(down);same(p.list,0,top);
+        ui(()->{p.refresh(true);m.play.requestFocus();});
+        until(()->!p.loading,"refresh on controls");expect(m.play,"keep controls during refresh");
+        check(m.song==null,"no playback");
+    }
+    @Override public void onStart(){
+        try{
+            seed();launch();test();log("PASS");
+        }catch(Throwable e){
+            while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);
+            for(StackTraceElement line:e.getStackTrace())if(line.getClassName().startsWith("net.lumadsd."))log(line.toString());
+        }finally{
+            try{ui(()->{if(presenter!=null)presenter.dismiss();if(display!=null)display.release();if(images!=null)images.close();});}catch(Exception ignored){}
+            finish(Activity.RESULT_OK,new Bundle());
+        }
+    }
+}

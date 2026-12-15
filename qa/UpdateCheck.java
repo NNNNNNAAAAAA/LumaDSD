@@ -1,0 +1,87 @@
+package net.lumadsd.tv;
+import android.app.*;
+import android.os.*;
+import java.io.*;
+import org.json.*;
+import android.content.*;
+import java.util.*;
+
+/** Runs with each version's unmodified Java code, using only private, synthetic data. */
+public final class UpdateCheck extends Instrumentation {
+    Bundle args;
+    @Override public void onCreate(Bundle b){super.onCreate(b);args=b;start();}
+    void check(boolean ok,String name){if(!ok)throw new AssertionError(name);}
+    void migration(String variant,boolean seed)throws Exception{
+        Context c=getTargetContext();
+        SharedPreferences prefs=c.getSharedPreferences("library",0);
+        Catalog catalog=new Catalog(prefs);
+        String check="Non-personal fixture "+variant;
+        try(Index db=new Index(c)){
+            Song first=new Song("q","收藏/序曲.dff");
+            Song second=new Song("l","合辑/音乐.flac");
+            second.cue=true;second.from=12333;second.to=38000;second.title="合辑单曲";
+            Song third=new Song("q","合辑/音乐.flac");
+            third.cue=true;third.from=12333;third.to=38000;third.title="另一个库";
+            if(seed){
+                check(catalog.entries.size()==0,"isolated database");
+                Catalog.Entry remote=new Catalog.Entry("q","远程","fixture.invalid/demo","reader",Library.crypt(check,true),"","收藏/");
+                catalog.save(null,remote,false);
+                Catalog.Entry local=new Catalog.Entry("l","本地","local","","","合辑/","合辑/分组/");
+                catalog.addFolder(new Catalog.Entry("g","目录","","","","",""),local);
+                catalog.select(local);
+                db.put(first,1);db.put(second,1);db.put(third,1);
+                db.link(Index.FAV,second);db.link("p:夜曲",first);db.link("p:夜曲",third);
+                db.link(Index.REC,first);db.link(Index.REC,second);
+                db.queue(Arrays.asList(first,second,third));
+                prefs.edit().putString("last",second.key()).putLong("resume",17200).putInt("lyricSize",18).putBoolean("online",false).commit();
+            }
+            check(catalog.entries.size()==3&&catalog.active.id.equals("l")&&catalog.owner(catalog.active).id.equals("g"),"libraries");
+            check(catalog.active.dir.equals("合辑/分组/")&&catalog.entries.get(0).dir.equals("收藏/"),"folder positions");
+            check(!prefs.getString("catalog","").contains(check)&&Library.crypt(catalog.entries.get(0).cipher,false).equals(check),"encrypted marker");
+            check(db.has(Index.FAV,second)&&!db.has(Index.FAV,third),"favorites isolation");
+            check(db.list("p:夜曲").size()==2&&db.list("p:夜曲").get(1).key().equals(third.key()),"playlist order");
+            check(db.list(Index.REC).size()==2&&db.list(Index.REC).get(0).key().equals(second.key()),"history");
+            List<Song> q=db.list(Index.QUEUE);
+            check(q.size()==3&&q.get(0).key().equals(first.key())&&q.get(1).key().equals(second.key())&&q.get(2).key().equals(third.key()),"queue order");
+            check(q.get(1).cue&&q.get(1).from==12333&&q.get(1).to==38000&&q.get(1).title.equals(second.title),"cue");
+            check(prefs.getString("last","").equals(q.get(1).key())&&prefs.getLong("resume",0)==17200,"resume");
+            check(!prefs.getBoolean("online",true)&&prefs.getInt("lyricSize",0)==18,"lyrics preferences");
+        }
+    }
+    void reject(JSONObject body,String name)throws Exception{
+        try{new Updates.Release(body);throw new AssertionError(name);}catch(IOException ok){}
+    }
+    @Override public void onStart(){
+        Bundle out=new Bundle();
+        try{
+            String variant=args.getString("variant"),prev=args.getString("current"),v=args.getString("latest");
+            check(getTargetContext().getPackageName().equals("net.lumadsd.upcheck"),"package");
+            migration(variant,"1".equals(args.getString("seed")));
+            String name="LumaDSD-"+variant+"-"+v+".apk";
+            byte[] data;
+            try(InputStream s=getTargetContext().getAssets().open("release.json")){data=s.readAllBytes();}
+            JSONObject r=new JSONObject(new String(data,"UTF-8"));
+            Updates.Release result=new Updates.Release(r);
+            check(result.version.equals(v)&&result.url.endsWith("/"+name),"matching asset");
+            check(result.digest.equals("sha256:"+args.getString("digest"))&&result.bytes==Long.parseLong(args.getString("bytes")),"metadata");
+            check(Integer.signum(Updates.compare(result.version,prev))==(v.equals(prev)?0:1),"compare");
+            check(Updates.compare("0.10.0","0.9.99")>0&&Updates.compare("0.9.2","1.0.0")<0,"semver");
+            reject(new JSONObject(r.toString()).put("prerelease",true),"prerelease");
+            reject(new JSONObject(r.toString()).put("draft",true),"draft");
+            reject(new JSONObject(r.toString()).put("tag_name","bad"),"tag");
+            JSONArray list=r.getJSONArray("assets");
+            for(int i=0;i<list.length();i++){
+                JSONObject a=list.getJSONObject(i);
+                if(!a.getString("name").equals(name))continue;
+                for(String key:new String[]{"name","size","digest","browser_download_url"}){
+                    Object x=a.get(key);
+                    a.put(key,key.equals("size")?0:"invalid");reject(r,key);a.put(key,x);
+                }
+            }
+            out.putString("stream","PASS "+prev+" "+variant+" library, queue, resume, "+name+", 7 invalid cases\n");
+            finish(Activity.RESULT_OK,out);
+        }catch(Throwable problem){
+            out.putString("stream","FAIL "+problem.toString()+"\n");finish(Activity.RESULT_CANCELED,out);
+        }
+    }
+}

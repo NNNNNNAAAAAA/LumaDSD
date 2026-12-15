@@ -72,7 +72,11 @@ final class Covers {
             byte[] art=data;
             if(art!=null){
                 m.shelf.thumbs.save(s,!s.art.isEmpty(),art);
-                m.post(job,()->{m.sleeve.cover(art);if(Main.PHONE&&m.sleeve.bitmap!=null)m.miniCover.setImageBitmap(m.sleeve.bitmap);});
+                m.post(job,()->{
+                    if(job.item!=s)return;
+                    m.sleeve.cover(art);
+                    if(Main.PHONE&&m.sleeve.bitmap!=null)m.miniCover.setImageBitmap(m.sleeve.bitmap);
+                });
             }
         });
     }

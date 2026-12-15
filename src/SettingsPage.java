@@ -22,6 +22,7 @@ final class SettingsPage extends MenuPage {
         LinearLayout playback=group(left,"播放与音频");
         link(playback,"输出方式",()->Route.modes[m.route],()->Route.choose(m));
         link(playback,"音频链路",()->m.song==null?"未播放":"查看详情",()->Route.menu(m));
+        link(playback,"输出设备能力",()->"HDMI / USB",()->Route.capabilities(m));
         link(playback,"SMB 预读",()->BUFFER[m.prefs.getInt("prefetch",1)],()->
             choose("预读目标 · DSD 时长减半",BUFFER,m.prefs.getInt("prefetch",1),i->{
                 m.prefs.edit().putInt("prefetch",i).apply();

@@ -12,7 +12,47 @@ import java.nio.*;
 import java.nio.charset.*;
 class CoreTest {
     public static void main(String[] args) throws Exception {
+        jcifs.CIFSContext guest=SmbClient.forLibrary("","");
+        String testKey=UUID.randomUUID().toString();
+        jcifs.CIFSContext one=SmbClient.forLibrary("qa\\reader",testKey);
+        assert !guest.getCredentials().equals(one.getCredentials());
+        for(int i=0;i<200;i++){
+            jcifs.CIFSContext other=SmbClient.forLibrary("qa\\reader",testKey+i);
+            assert guest.getTransportPool()==other.getTransportPool()&&one.getTransportPool()==other.getTransportPool();
+            assert !one.getCredentials().equals(other.getCredentials());
+        }
+        assert one.getCredentials().equals(SmbClient.forLibrary("qa\\reader",testKey).getCredentials());
+        System.out.println("PASS: one SMB transport pool, per-library credential isolation");
+        String privateLabel="private-address/share/music-file";
+        assert SmbIssue.of(new java.io.IOException(privateLabel,new java.net.SocketTimeoutException()))==SmbIssue.TIMEOUT;
+        assert SmbIssue.of(new java.net.ConnectException(privateLabel))==SmbIssue.NETWORK;
+        assert SmbIssue.of(new java.net.UnknownHostException(privateLabel))==SmbIssue.HOST;
+        assert SmbIssue.of(new java.io.FileNotFoundException(privateLabel))==SmbIssue.MISSING;
+        assert SmbIssue.of(new jcifs.smb.SmbException(jcifs.smb.NtStatus.NT_STATUS_ACCESS_DENIED,null))==SmbIssue.DENIED;
+        assert SmbIssue.of(new jcifs.smb.SmbException(jcifs.smb.NtStatus.NT_STATUS_BAD_NETWORK_NAME,null))==SmbIssue.SHARE;
+        for(SmbIssue problem:SmbIssue.values()){
+            assert !problem.browse(false).contains(privateLabel)&&!problem.browse(true).contains(privateLabel);
+            assert !problem.message(true,false).contains(privateLabel);
+            assert !problem.message(false,true).contains(privateLabel);
+        }
+        assert !SmbIssue.TIMEOUT.message(false,true).equals(SmbIssue.TIMEOUT.message(true,false));
+        System.out.println("PASS: fixed SMB error labels and timeout, address, share, permissions, file classification");
         Initials keys=new Initials();
+        Song mp3=new Song("test","Music/mix.MP3");
+        String bad=new String("测试歌曲".getBytes("GB18030"),StandardCharsets.ISO_8859_1);
+        mp3.setTag(0,bad);mp3.setTag(1,"Björk");mp3.setTag(2,bad);
+        assert mp3.repaired()&&!mp3.original()&&mp3.title.equals("测试歌曲");
+        assert mp3.rawTag(0).equals(bad)&&mp3.rawTag(1).equals("Björk");
+        String id=mp3.tagKey();
+        mp3.original(true);
+        assert mp3.title.equals(bad)&&mp3.album.equals(bad)&&mp3.artist.equals("Björk");
+        Song copy=new Song("test",mp3.path);copy.copyTags(mp3);copy.original(false);
+        assert id.equals(copy.tagKey())&&copy.title.equals("测试歌曲")&&copy.rawTag(2).equals(bad);
+        assert !new Song("else",mp3.path).tagKey().equals(id);
+        copy.setTag(0,"ok");copy.setTag(2,"album");assert !copy.repaired();
+        Song cueMp3=new Song("test","a.mp3");cueMp3.cue=true;cueMp3.setTag(0,bad);
+        assert cueMp3.title.equals(bad)&&!cueMp3.repaired();
+        System.out.println("PASS: MP3 original labels, repaired display, per-library isolation, CUE unchanged");
         Song sample=new Song("local","Folder/Track01.flac");
         sample.artist="周杰倫";sample.album="我很忙";sample.title="青花瓷";
         keys.prepare(sample);
@@ -73,6 +113,22 @@ class CoreTest {
         assert tracks.size()==2 && tracks.get(0).to==62200 && tracks.get(1).from==62200;
         assert tracks.get(1).title.equals("Second") && tracks.get(0).album.equals("Album");
         assert !tracks.get(0).key().equals(tracks.get(1).key());
+        assert tracks.get(0).followedBy(tracks.get(1));
+        Song other=new Song("B",tracks.get(1).path);other.cue=true;other.from=62200;
+        assert !tracks.get(0).followedBy(other)&&!tracks.get(1).followedBy(tracks.get(0));
+        for(int sr:new int[]{44100,48000,88200,96000,176400,192000}){
+            long total=0;
+            for(int f=0;f<75;f++){
+                Song part=new Song("t","Album.flac");part.cue=true;
+                part.from=Math.round(f*1000.0/75);part.to=Math.round((f+1)*1000.0/75);
+                assert part.seekTicks(part.from)==f*40;
+                assert part.seekTicks(part.from+127)==f*40+381;
+                assert part.frameLimit(0,sr)==sr/75;
+                total+=part.frameLimit(0,sr);
+            }
+            assert total==sr;
+        }
+        System.out.println("PASS: exact CUE frame times at six sample rates and adjacent track validation");
         assert Song.cue("A","",files,cue.replace("音乐.wav","../音乐.wav")).isEmpty();
         assert Song.cue("A","",files,cue.replace("01:02:15","99:72:77")).size()==1;
         Dop d=new Dop(2);
@@ -90,7 +146,7 @@ class CoreTest {
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / 'CoreTest.java'
     path.write_text(test, encoding='utf-8')
-    dep = str(root / 'local/libs/juniversalchardet-2.4.0.jar')
+    dep = str(root / 'local/libs/*')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Lrc', 'Dop', 'CueText', 'Initials', 'Han')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'TagText', 'Lrc', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

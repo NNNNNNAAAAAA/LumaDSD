@@ -1,0 +1,86 @@
+# 播放回归测试
+
+所有音源均可在本地生成。测试程序只访问测试包私有目录和回环地址的只读测试共享。请使用空闲的测试设备。不要在个人音乐库上做断线试验。
+
+**静音音轨也会切换硬件输出格式。** 常规测试请优先使用关闭声音的模拟器。切换高采样率多声道 HDMI 前，先降低接收端音量。完成后还要用普通立体声内容验证能否恢复出声。遇到全系统无声时暂停测试，检查功放输入信号和静音状态，避免连续调高音量。
+
+## 准备
+
+按 [README](README.md) 配置 JDK、Android SDK 和 Python。使用 Windows PowerShell 7，先构建对应架构的开发包，得到调试签名、第三方依赖和原生库。每次修改原生代码后重新构建。
+
+```powershell
+.\build.ps1 -Variants tv32,tv64,mobile64
+python qa/test_core.py
+python qa/test_stream.py
+python qa/build_check.py mobile64
+```
+
+可将最后一行中的 `mobile64` 换为 `tv32` 或 `tv64`。测试包的包名是 `net.lumadsd.check`，不会覆盖播放器。它复用播放器的解码、预读、路由和分轨代码，用简化的宿主替代界面。测试包先把自己的 AudioTrack 音量设为零，写入时再用全零缓冲区替代解码数据，单独统计原始数据的帧数和校验值。不改变系统音量，不请求音频焦点。真机听感、功放输入和手机锁屏控制需要另外验证。
+
+```powershell
+$device = Read-Host "输入 adb devices 中的测试设备标识"
+adb -s $device install -r local/check-mobile64.apk
+$runner = 'net.lumadsd.check/net.lumadsd.tv.DeviceCheck'
+adb -s $device shell am instrument -w -r -e mode stress $runner
+adb -s $device shell am instrument -w -r -e mode library $runner
+adb -s $device shell am instrument -w -r -e mode localdsf $runner
+```
+
+## 无需 SMB 的检查
+
+| mode | 内容 |
+| --- | --- |
+| stress | 60 次前后定位，含 10 次暂停定位，接着切歌 50 次。以帧位置生成双声道标记，比对每次写入的首尾样本，同时统计欠载和文件描述符。 |
+| library | 两个库各 10,000 条记录，核对中日文和拉丁字母检索、同路径标签偏好、收藏、移除单库、队列持久化。只在独立测试包中操作合成数据库。 |
+| local | 播放一首本地 180 秒静音 WAV。加 `-e loops 40` 可累计播放两小时，每轮重建解码器。 |
+| localdsf | 本地 24 秒 DSD64 六声道。加 `-e jump 13` 在第 4 秒发起定位。 |
+| profiles | HDMI 专项，逐种提交全零六声道 PCM。看到 MEASURE 时在另一终端执行 `adb -s $device shell dumpsys media.audio_flinger`，以测试包进程号定位活动音轨并检查所属输出线程的采样率、格式和声道掩码。 |
+
+`-e hdmi 1` 选择优先 HDMI。默认使用系统自动路由。模拟器的声道标记、应用输出和 Android 输出线程分别描述不同环节。接收端还可能继续处理音频。
+
+## 电视遥控器
+
+先构建 `tv64` 开发包，再在 Android 15 模拟器上运行独立测试。它使用应用内虚拟显示和 6,400 首虚构曲目，不需要网络、菜单键或音频设备。它检查左右分区、顶部菜单、分类、搜索、专辑、歌词、队列，以及首尾与中间位置的选中行和滚动偏移。测试直接调用返回处理方法，另需在前台用实际遥控器或 ADB 验证系统按键分发。
+
+```powershell
+python qa/build_check.py keys
+adb -s $device install -r local/check-keys.apk
+adb -s $device shell am instrument -w -r net.lumadsd.keys/net.lumadsd.tv.TvKeys
+adb -s $device uninstall net.lumadsd.keys
+```
+
+## 跨版本数据
+
+保留待测正式包和前几版的三个 APK，先构建当前版本的 `tv64` 及调试依赖。使用没有安装过 `net.lumadsd.upcheck` 的 Android 15 模拟器。以下命令会检查正式包签名，用单独的测试包按顺序加载每版原始 DEX，核对合成的多库、加密标记、目录位置、队列、收藏、歌单、CUE 断点、歌词偏好和更新文件选择，最后卸载测试包。
+
+```powershell
+python qa/check_upgrade.py --device $device --previous 0.7.2 0.9.1
+```
+
+旧版本号按从小到大排列，只填现有旧包。测试与播放器数据隔离，不运行原生解码器。正式包的系统覆盖安装需要单独验证。
+
+## 只读 SMB 共享
+
+需要 PATH 中的 FFmpeg、ffprobe。先执行 `python qa/fixtures.py`，在空的 `local/fixtures` 中生成测试文件并完整解码校验。已有文件时用 `python qa/fixtures.py --check` 重新检查。请勿在真实播放设备上播放这些测试信号。
+
+将该目录作为临时只读来宾共享 `Fixture`，仅绑定开发机回环地址的 TCP 14458 端口。确保设备端同一端口空闲。下列命令在建立转发后运行检查，结束时移除本次转发。
+
+```powershell
+adb -s $device reverse --no-rebind tcp:14458 tcp:14458
+if ($LASTEXITCODE) { throw '端口转发失败' }
+try {
+    foreach ($case in 'dsf','dff','flac','continuous','cue','tak','stall','timeout','stressnet') {
+        adb -s $device shell am instrument -w -r -e mode $case $runner
+    }
+} finally {
+    adb -s $device reverse --remove tcp:14458
+}
+```
+
+- DSF 与 DFF 含相同的六路信号，各声道分别为 100 至 600 Hz。检查 `markers=123456`、时长和帧数。音量和数据替换只在校验输出阶段生效。
+- `stressnet` 通过共享读取两首位置标记 WAV，重复本地 `stress` 的定位、暂停和切歌检查。
+- 连续播放测试需要在生成数据时使用 `python qa/fixtures.py --endurance`，额外生成约 1.29 GB、122 分钟的单首静音 WAV。`--check --endurance` 可检查已有文件。转发端口后执行 `adb -s $device shell am instrument -w -r -e mode endurance $runner`。首次运行可用 `-e stop 20` 做短检查。只有完整播放才会核对全程帧数和最终进度。长测发现其他活动音轨时会退出。
+- 在同一台设备、相同 PCM 输出格式下比较 `continuous` 和 `flac`。前者按三个相邻 CUE 分轨播放，后者播放原整轨。两者完整解码的帧数和 PCM 校验值应相同。`cue` 单独播放第二轨，支持 `-e resume 17200` 测试断点。
+- `stall` 在预读第三块时延迟 11 秒，验证缓存耗尽后主动暂停再恢复。`timeout` 在相同位置重复注入超时，检查故障提示、断点和隐私。两者只影响测试进程。
+- 要验证实际断连，在缓冲充足时仅将隔离的测试服务停用 5 或 10 秒，再恢复。检查 `recover`、`wait`、`under`、完整帧数和校验值。经 ADB 转发的吞吐量不能代表实际局域网带宽。
+- 结果以测试流的 `PASS` 或 `FAIL` 为准。结束后停止临时共享，可用 `adb -s $device uninstall net.lumadsd.check` 卸载测试包及其合成数据。

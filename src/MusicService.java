@@ -60,10 +60,12 @@ public final class MusicService extends Service {
         String name=m.title.getText().toString();
         session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,name)
             .putLong(MediaMetadata.METADATA_KEY_DURATION,job.duration).build());
+        int state=job.paused?PlaybackState.STATE_PAUSED:job.buffering||job.seeking?
+            PlaybackState.STATE_BUFFERING:PlaybackState.STATE_PLAYING;
         session.setPlaybackState(new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY_PAUSE|
             PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_SKIP_TO_NEXT|
             PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SEEK_TO)
-            .setState(job.paused?PlaybackState.STATE_PAUSED:PlaybackState.STATE_PLAYING,job.position(),job.paused?0:1).build());
+            .setState(state,job.position(),state==PlaybackState.STATE_PLAYING?1:0).build());
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,Main.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE);
         startForeground(21,new Notification.Builder(this,CHANNEL).setContentTitle(name)
             .setContentText("Luma 音乐").setSmallIcon(android.R.drawable.ic_media_play).setContentIntent(open)

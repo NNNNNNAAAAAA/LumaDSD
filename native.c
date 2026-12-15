@@ -192,7 +192,8 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
         jlong pos=(*e)->CallLongMethod(e,job,jump);
         if(pos==-2){err=AVERROR_EXIT;break;}
         if(pos>=0){
-            int64_t ts=av_rescale_q(pos,(AVRational){1,1000},st->time_base);
+            // 1/3000 s represents both millisecond seeks and 1/75 s CUE offsets exactly.
+            int64_t ts=av_rescale_q(pos,(AVRational){1,3000},st->time_base);
             // Uncompressed DFF is byte-interleaved. DSF uses one planar block per channel.
             // Seek to a whole block instead of building a packet index over SMB.
             if(raw_dsd && audio_start<0){
@@ -207,7 +208,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
             int success;
             if(direct){
                 int block=FFMAX(a.channels,st->codecpar->block_align);
-                int64_t bytes=av_rescale(pos,(int64_t)a.channels*dec->sample_rate,1000);
+                int64_t bytes=av_rescale(pos,(int64_t)a.channels*dec->sample_rate,3000);
                 bytes-=bytes%block;
                 success=bytes>=0 && bytes<size-audio_start && avio_seek(io,audio_start+bytes,SEEK_SET)>=0;
                 if(success)avformat_flush(fmt);
@@ -220,7 +221,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
                 a.skip=0;
                 if(direct){
                     int block=FFMAX(a.channels,st->codecpar->block_align);
-                    int64_t bytes=av_rescale(pos,(int64_t)a.channels*dec->sample_rate,1000);
+                    int64_t bytes=av_rescale(pos,(int64_t)a.channels*dec->sample_rate,3000);
                     a.skip=av_rescale(bytes%block,abs(rate),(int64_t)a.channels*dec->sample_rate);
                 }
             }else pos=-1;

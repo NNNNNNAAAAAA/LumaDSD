@@ -10,15 +10,61 @@ final class Song {
     String title,artist="",album="",genre="",art="",lrc="";
     long from,to;
     boolean cue;
+    // Keep only the fields whose display differs from the decoded MP3 metadata.
+    private String[] originalTags;
+    private boolean originalMode;
     Song(String id,String path){
         this.id=id;this.path=path;
         title=stem(file());
     }
     String key(){return id+"|"+(cue?"c":"f")+from+"|"+path;}
     String file(){return path.substring(path.lastIndexOf('/')+1);}
+    // One CUE frame is 40 ticks at 3000 Hz. Recover it from the stored millisecond
+    // index without changing the existing database keys, playlists or bookmarks.
+    static long cueTicks(long ms){return ((ms*75+500)/1000)*40;}
+    long seekTicks(long absoluteMs){
+        return cue?cueTicks(from)+(absoluteMs-from)*3:absoluteMs*3;
+    }
+    long frameLimit(long offset,int rate){
+        return (cueTicks(to)*rate+1500)/3000-(seekTicks(from+offset)*rate+1500)/3000;
+    }
+    boolean followedBy(Song next){
+        return cue&&to>from&&next!=null&&next.cue&&to==next.from&&
+            id.equals(next.id)&&path.equals(next.path);
+    }
     String dir(){return path.substring(0,path.lastIndexOf('/')+1);}
     static String stem(String file){int i=file.lastIndexOf('.');return i>0?file.substring(0,i):file;}
     String label(){return (artist.isEmpty()?"":artist+"  ·  ")+title;}
+    boolean mp3(){return !cue&&path.regionMatches(true,path.length()-4,".mp3",0,4);}
+    boolean repaired(){return originalTags!=null;}
+    boolean original(){return originalMode;}
+    String tagKey(){
+        return "rawTag."+UUID.nameUUIDFromBytes(key().getBytes(StandardCharsets.UTF_8));
+    }
+    String rawTag(int n){
+        if(originalTags!=null&&originalTags[n]!=null)return originalTags[n];
+        return n==0?title:n==1?artist:album;
+    }
+    void setTag(int n,String raw){
+        String display=mp3()?TagText.repair(raw,path):raw;
+        if(!display.equals(raw)){
+            if(originalTags==null)originalTags=new String[3];
+            originalTags[n]=raw;
+        }else if(originalTags!=null){
+            originalTags[n]=null;
+            if(originalTags[0]==null&&originalTags[1]==null&&originalTags[2]==null)originalTags=null;
+        }
+        String value=originalMode?raw:display;
+        if(n==0)title=value;else if(n==1)artist=value;else album=value;
+    }
+    void original(boolean useRaw){
+        originalMode=useRaw;
+        if(originalTags!=null)for(int i=0;i<3;i++)if(originalTags[i]!=null)setTag(i,originalTags[i]);
+    }
+    void copyTags(Song other){
+        originalMode=other.originalMode;
+        for(int i=0;i<3;i++)setTag(i,other.rawTag(i));
+    }
     String format(){return file().substring(file().lastIndexOf('.')+1).toUpperCase(Locale.ROOT);}
     static String decode(byte[] b){
         if(b.length>=2&&((b[0]==-1&&b[1]==-2)||(b[0]==-2&&b[1]==-1)))return new String(b,StandardCharsets.UTF_16);

@@ -52,7 +52,8 @@ class StreamTest {
         assert ReadAhead.limit(B,false,0,128L<<20)==10*B;
         assert ReadAhead.limit(B,false,2,128L<<20)==60*B;
         assert ReadAhead.limit(8*B,true,2,32L<<20)<=32L*1024*1024/5;
-        assert ReadAhead.limit(8*B,false,2,512L<<20)==48*1024*1024;
+        int capped=ReadAhead.limit(8*B,false,2,512L<<20);
+        assert capped<=48*1024*1024&&capped+B>48*1024*1024&&capped%B==0;
         Remote r=new Remote();r.stall=3;
         try(ReadAhead a=r.open(0)){
             assert r.blocked.await(2,TimeUnit.SECONDS);
@@ -61,7 +62,7 @@ class StreamTest {
             assert a.bufferedMs()>=3900&&r.reads==4&&a.waitedMs()==0;
             System.out.println("2 s stall, no decoder wait: "+a.stats());
             r.resume.countDown();
-            a.prime(1000);
+            a.prime(1000,()->false);
             assert a.available()>=3*B/2;
             exact(a,B,3*B+8);
         }
@@ -82,12 +83,30 @@ class StreamTest {
         }
         r.check();
         r=new Remote();r.stall=0;
+        try(ReadAhead slow=r.open(0)){
+            assert r.blocked.await(2,TimeUnit.SECONDS);
+            assert slow.read(new byte[8],0,8,35)==ReadAhead.PENDING;
+            assert slow.waitedMs()>=30&&slow.available()==0;
+            r.resume.countDown();
+            exact(slow,0,B+28);
+        }
+        r.check();
+        r=new Remote();r.stall=0;
         ReadAhead stop=r.open(0);
         assert r.blocked.await(2,TimeUnit.SECONDS);
         Future<Boolean> cancelled=pool.submit(()->{
             try{stop.read(new byte[8],0,8);return false;}catch(IOException expected){return true;}
         });
-        stop.prime(20);
+        stop.prime(20,()->false);
+        java.util.concurrent.atomic.AtomicBoolean seek=new java.util.concurrent.atomic.AtomicBoolean();
+        Thread supersede=new Thread(()->{
+            try{Thread.sleep(30);}catch(InterruptedException ignored){}
+            seek.set(true);
+        });
+        supersede.start();
+        long startNanos=System.nanoTime();
+        stop.prime(2500,seek::get);
+        assert seek.get()&&System.nanoTime()-startNanos<TimeUnit.SECONDS.toNanos(1);
         stop.close();stop.close();
         assert cancelled.get(1,TimeUnit.SECONDS)&&r.closes==0;
         r.resume.countDown();r.check();pool.shutdown();
@@ -147,8 +166,9 @@ class StreamTest {
             try(ReadAhead a=r.open(0)){
                 if(i%2==0)a.trim();
                 for(int j=0;j<20;j++){
-                    int at=(i*4567+j*375113)%(data.length-B);
-                    exact(a,at,B);total+=B;
+                    int span=256*1024; // Exercise reads that straddle producer blocks.
+                    int at=(i*4567+j*375113)%(data.length-span);
+                    exact(a,at,span);total+=span;
                 }
             }
             r.check();

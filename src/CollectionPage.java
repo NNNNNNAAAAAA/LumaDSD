@@ -39,7 +39,7 @@ final class CollectionPage extends LinearLayout {
         final String title;
         ArrayList<Song> tracks;
         String playlist,query="";
-        int first,y,selection;
+        int first,y,selection,selectionY,height;
         boolean orderChosen;
         State(int type,String title){this.type=type;this.title=title;}
     }
@@ -118,12 +118,17 @@ final class CollectionPage extends LinearLayout {
         area.addView(empty,-1,-1);list.setEmptyView(empty);
         rail=Main.PHONE?new Alphabet(this,area):null;
     }
+    boolean atRoot(){return history.isEmpty()&&state.query.isEmpty()&&!inQueue();}
+    TextView activeTab(){
+        int i=!state.query.isEmpty()?SONGS:history.isEmpty()?state.type:history.peekLast().type;
+        return tabs[i>=0&&i<tabs.length?i:SONGS];
+    }
     void styleTabs(){
-        int selected=!state.query.isEmpty()?SONGS:history.isEmpty()?state.type:history.peekLast().type;
+        TextView selected=activeTab();
         for(int i=0;i<tabs.length;i++){
-            TextView t=tabs[i];boolean on=selected==i;
-            t.setBackground(m.bg(on?0xff23443f:0,t.hasFocus()?Main.PEACH:0));
-            t.setTextColor(on?Main.MINT:Main.PAPER);t.setTypeface(null,on?Typeface.BOLD:Typeface.NORMAL);
+            TextView t=tabs[i];boolean on=selected==t,focus=t.hasFocus()&&!Main.PHONE;
+            t.setBackground(m.bg(focus?Main.PEACH:on?0xff23443f:0,0));
+            t.setTextColor(focus?Main.INK:on?Main.MINT:Main.PAPER);t.setTypeface(null,on||focus?Typeface.BOLD:Typeface.NORMAL);
         }
     }
     void hideSearch(){
@@ -132,12 +137,32 @@ final class CollectionPage extends LinearLayout {
     }
     void focusList(){
         if(!rows.isEmpty())list.requestFocus();
-        else tabs[0].requestFocus();
+        else if(inQueue())back.requestFocus();
+        else activeTab().requestFocus();
     }
     void remember(){
         if(list.getChildCount()==0)return;
         state.first=list.getFirstVisiblePosition();state.y=list.getChildAt(0).getTop();
         state.selection=list.getSelectedItemPosition();
+        state.selectionY=list.getSelectedView()==null?0:list.getSelectedView().getTop();
+        state.height=list.getHeight();
+    }
+    private void restoreSelection(){
+        State saved=state;
+        int pos=Math.min(rows.size()-1,saved.selection),top=saved.selectionY;
+        list.setSelectionFromTop(pos,top);
+        // Showing the tabs after leaving the queue resizes the ListView. Android recenters
+        // its selection during that layout, so restore the offset before the first frame.
+        if(saved.height==0||saved.height==list.getHeight())return;
+        list.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            public boolean onPreDraw(){
+                list.getViewTreeObserver().removeOnPreDrawListener(this);
+                View row=list.getSelectedView();
+                if(state!=saved||list.getSelectedItemPosition()!=pos||row==null||row.getTop()==top)return true;
+                list.setSelectionFromTop(pos,top);
+                return false;
+            }
+        });
     }
     void tab(int i){
         hideSearch();history.clear();state=new State(i,TABS[i]);search.setText("");render(false);
@@ -177,6 +202,7 @@ final class CollectionPage extends LinearLayout {
     }
     void refresh(boolean focus){
         remember();
+        View initial=m.getCurrentFocus();
         int request=++version;
         labels.clear();owners.clear();
         for(Entry e:m.catalog.entries){
@@ -192,7 +218,7 @@ final class CollectionPage extends LinearLayout {
             shelf.post(()->{
                 if(request!=version)return;
                 keys=prepared;all=data;loading=false;highlight();render(true);
-                if(focus&&isShown()&&!Main.PHONE)focusList();
+                if(focus&&isShown()&&!Main.PHONE&&initial==activeTab()&&initial.hasFocus())focusList();
             });
         });
     }
@@ -235,6 +261,7 @@ final class CollectionPage extends LinearLayout {
     }
     void render(boolean restore){
         styleTabs();rows.clear();shown.clear();
+        if(!restore&&m.tv!=null)m.tv.reset();
         strip.setVisibility(inQueue()?GONE:VISIBLE);
         scan.setVisibility(inQueue()?GONE:VISIBLE);
         search.setHint(inQueue()?"队列 / 拼音首字母":"歌名 / 歌手 / 拼音首字母");
@@ -278,9 +305,10 @@ final class CollectionPage extends LinearLayout {
         adapter.notifyDataSetChanged();
         if(!rows.isEmpty()){
             if(!restore)list.setSelection(0);
-            else if(!Main.PHONE&&state.selection>=0)list.setSelection(Math.min(rows.size()-1,state.selection));
+            else if(!Main.PHONE&&state.selection>=0)restoreSelection();
             else list.setSelectionFromTop(Math.min(rows.size()-1,state.first),state.y);
         }
+        if(m.tv!=null)m.tv.update();
     }
     void groups(){
         Map<String,ArrayList<Song>> by=new LinkedHashMap<>();

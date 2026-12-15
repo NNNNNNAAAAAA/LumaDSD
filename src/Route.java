@@ -16,8 +16,130 @@ final class Route {
             if((pref==1&&hdmi(d))||(pref>=2&&usb(d)))return d;
         return null;
     }
+    // Predict the media route only. In automatic mode Android keeps control of routing.
+    static AudioDeviceInfo surround(AudioManager audio,int pref,AudioDeviceInfo preferred){
+        if(preferred!=null)return hdmi(preferred)?preferred:null;
+        if(pref!=0||Build.VERSION.SDK_INT<33)return null;
+        try{
+            List<AudioDeviceInfo> devices=audio.getAudioDevicesForAttributes(Main.ATTR);
+            if(devices.size()==1&&hdmi(devices.get(0)))return devices.get(0);
+        }catch(RuntimeException ignored){}
+        return null;
+    }
     static String device(AudioDeviceInfo d){
         return d==null?"等待系统确认":(usb(d)?"USB  ":hdmi(d)?"HDMI  ":"")+d.getProductName();
+    }
+    static final int SIDE_51=AudioFormat.CHANNEL_OUT_STEREO|AudioFormat.CHANNEL_OUT_FRONT_CENTER|
+        AudioFormat.CHANNEL_OUT_LOW_FREQUENCY|AudioFormat.CHANNEL_OUT_SIDE_LEFT|AudioFormat.CHANNEL_OUT_SIDE_RIGHT;
+    static String layout(int mask){
+        if(mask==AudioFormat.CHANNEL_OUT_5POINT1)return "5.1 后环绕";
+        if(mask==SIDE_51)return "5.1 侧环绕";
+        if(mask==AudioFormat.CHANNEL_OUT_7POINT1_SURROUND)return "7.1";
+        if(mask==AudioFormat.CHANNEL_OUT_STEREO)return "立体声";
+        if(mask==AudioFormat.CHANNEL_OUT_MONO)return "单声道";
+        return mask==0?"未列出布局":Integer.bitCount(mask)+" 声道";
+    }
+    private static String rates(int[] values){
+        if(values.length==0)return "采样率未限定";
+        TreeSet<Integer> set=new TreeSet<>();
+        for(int sr:values)if(sr>0)set.add(sr);
+        ArrayList<String> names=new ArrayList<>();
+        for(int sr:set)names.add(sr%1000==0?String.valueOf(sr/1000):String.valueOf(sr/1000f));
+        return String.join(" / ",names)+" kHz";
+    }
+    private static String pcm(int encoding){
+        switch(encoding){
+            case AudioFormat.ENCODING_PCM_8BIT:return "8 bit";
+            case AudioFormat.ENCODING_PCM_16BIT:return "16 bit";
+            case AudioFormat.ENCODING_PCM_24BIT_PACKED:return "24 bit";
+            case AudioFormat.ENCODING_PCM_32BIT:return "32 bit";
+            case AudioFormat.ENCODING_PCM_FLOAT:return "Float";
+            default:return null;
+        }
+    }
+    private static class Profiles {
+        static boolean matches(AudioDeviceInfo d,AudioFormat f){
+            for(AudioProfile p:d.getAudioProfiles()){
+                if(p.getFormat()!=f.getEncoding()||!has(p.getChannelMasks(),f.getChannelMask()))continue;
+                int[] rates=p.getSampleRates();
+                if(rates.length==0||has(rates,f.getSampleRate()))return true;
+            }
+            return false;
+        }
+        static String describe(AudioDeviceInfo d){
+            // A compressed surround profile alone does not establish support for six-channel PCM.
+            LinkedHashMap<String,TreeSet<Integer>> byLayout=new LinkedHashMap<>();
+            for(AudioProfile p:d.getAudioProfiles()){
+                String bits=pcm(p.getFormat());
+                if(bits==null)continue;
+                LinkedHashSet<String> names=new LinkedHashSet<>();
+                for(int mask:p.getChannelMasks())names.add(layout(mask));
+                if(names.isEmpty())for(int mask:p.getChannelIndexMasks())names.add(Integer.bitCount(mask)+" 声道");
+                if(names.isEmpty())names.add("未列出布局");
+                String key="PCM "+bits+"    "+String.join("、",names);
+                TreeSet<Integer> values=byLayout.computeIfAbsent(key,k->new TreeSet<>());
+                int[] rates=p.getSampleRates();
+                if(rates.length==0)values.add(0);
+                for(int rate:rates)values.add(rate);
+            }
+            StringBuilder out=new StringBuilder();
+            for(Map.Entry<String,TreeSet<Integer>> e:byLayout.entrySet()){
+                out.append("\n").append(e.getKey()).append("\n");
+                if(e.getValue().contains(0))out.append("采样率未限定");
+                else out.append(rates(e.getValue().stream().mapToInt(i->i).toArray()));
+            }
+            return out.toString();
+        }
+    }
+    static boolean has(int[] values,int desired){
+        for(int v:values)if(v==desired)return true;
+        return false;
+    }
+    static boolean listed(AudioDeviceInfo d,AudioFormat f){
+        if(d==null||Build.VERSION.SDK_INT<31)return false;
+        try{return Profiles.matches(d,f);}catch(RuntimeException ignored){return false;}
+    }
+    // Prefer a complete PCM profile over a track accepted only by the system mixer.
+    static List<AudioFormat> formats(AudioDeviceInfo hdmi,int mask,Set<Integer> rates,int[] encodings){
+        ArrayList<AudioFormat> exact=new ArrayList<>(),fallback=new ArrayList<>();
+        int[] masks=hdmi!=null&&Integer.bitCount(mask)==6?
+            new int[]{mask,mask==SIDE_51?AudioFormat.CHANNEL_OUT_5POINT1:SIDE_51}:new int[]{mask};
+        for(int sr:rates)for(int enc:encodings)for(int m:masks){
+            try{
+                AudioFormat f=new AudioFormat.Builder().setChannelMask(m).setSampleRate(sr).setEncoding(enc).build();
+                if(listed(hdmi,f))exact.add(f);
+                else if(m==mask)fallback.add(f);
+            }catch(IllegalArgumentException ignored){}
+        }
+        exact.addAll(fallback);
+        return exact;
+    }
+    static String capabilities(AudioDeviceInfo d){
+        if(Build.VERSION.SDK_INT>=31){
+            String profiles=Profiles.describe(d);
+            if(!profiles.isEmpty())return profiles;
+        }
+        TreeSet<Integer> counts=new TreeSet<>();
+        for(int n:d.getChannelCounts())if(n>0)counts.add(n);
+        return "\n设备声道数    "+(counts.isEmpty()?"未限定":counts.toString())+
+            "\n"+rates(d.getSampleRates())+"\n系统未列出各 PCM 格式对应的声道和采样率。";
+    }
+    static void capabilities(Main m){
+        StringBuilder text=new StringBuilder();
+        AudioTrack t=m.song==null?null:m.song.track;
+        AudioDeviceInfo current=null;
+        try{if(t!=null)current=t.getRoutedDevice();}catch(RuntimeException ignored){}
+        if(current!=null)text.append("当前路由    ").append(device(current)).append("\n");
+        try{
+            for(AudioDeviceInfo d:m.audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
+                if(!hdmi(d)&&!usb(d)&&(current==null||d.getId()!=current.getId()))continue;
+                text.append("\n").append(device(d)).append(capabilities(d)).append("\n");
+            }
+        }catch(RuntimeException e){text.append("\n无法读取部分输出参数。\n");}
+        if(text.length()==0)text.append("未检测到 HDMI 或 USB 音频输出。可在播放时查看当前设备。\n");
+        text.append("\n以上为 Android 报告的能力。系统可能混音或重采样，最终输入格式请在功放或 DAC 上确认。");
+        new android.app.AlertDialog.Builder(m).setTitle("输出设备能力").setMessage(text.toString().trim())
+            .setPositiveButton("完成",null).show();
     }
     static boolean request(AudioManager m,AudioDeviceInfo d,AudioFormat f,boolean strict){
         if(Build.VERSION.SDK_INT<34||d==null||!usb(d))return false;
@@ -58,7 +180,8 @@ final class Route {
     }
     static void menu(Main m){
         android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(m).setTitle("音频链路").setMessage(content(m))
-            .setPositiveButton("完成",null).setNeutralButton("选择输出",(d,i)->choose(m)).show();
+            .setPositiveButton("完成",null).setNeutralButton("选择输出",(d,i)->choose(m))
+            .setNegativeButton("设备能力",(d,i)->capabilities(m)).show();
         Runnable refresh=new Runnable(){
             public void run(){
                 if(!dialog.isShowing()||m.isDestroyed())return;

@@ -135,16 +135,72 @@ final class Shelf {
         boolean fav=db.has(Index.FAV,s);
         boolean playing=m.song!=null&&m.song.item.key().equals(s.key());
         ArrayList<String> labels=new ArrayList<>(Arrays.asList(fav?"取消收藏":"加入收藏","添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",s.id.equals(Index.OFF)?"移除离线副本":"下载到本机"));
+        int tags=labels.size();
+        if(s.mp3())labels.add("标签与乱码修复");
         if(list!=null)labels.add("从当前列表移除");
         select(s.title,labels.toArray(new String[0]),i->{
+            if(s.mp3()&&i==tags){inspectTags(s);return;}
             switch(i){
                 case 0:if(fav)db.unlink(Index.FAV,s);else db.add(Index.FAV,s);m.message(fav?"已取消收藏":"已收藏");changed();break;
                 case 1:playlists(s);break;
-                case 2:if(playing)m.lyrics.settings();else {m.play(new ArrayList<>(Collections.singletonList(s)),0);m.expand(true);}break;
+                case 2:
+                    if(!playing){m.play(new ArrayList<>(Collections.singletonList(s)),0);m.expand(true);}
+                    else if(m.song!=null&&m.song.item.key().equals(s.key()))m.lyrics.settings();
+                    else m.message("曲目已切换，请重新打开");
+                    break;
                 case 3:if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
-                case 4:db.unlink(list,s);m.message("已移除");changed();break;
+                default:if(list!=null){db.unlink(list,s);m.message("已移除");changed();}break;
             }
         });
+    }
+    private void inspectTags(Song selected){
+        if(selected.repaired()){tagDialog(selected,selected,true);return;}
+        // Versions 0.9.0 and 0.9.1 may have saved corrected labels instead of the original bytes.
+        Library lib=source(selected.id);
+        if(lib==null){tagDialog(selected,selected,false);return;}
+        Song probe=new Song(selected.id,selected.path);
+        m.message("正在读取原始标签…");
+        m.extras.execute(()->{
+            boolean ok=Engine.probe(m,lib,probe);
+            post(()->{
+                if(!m.isFinishing()&&!obsolete.contains(selected.id))
+                    tagDialog(selected,ok?probe:selected,ok);
+            });
+        });
+    }
+    private void tagDialog(Song selected,Song data,boolean verified){
+        StringBuilder text=new StringBuilder();
+        String[] names={"歌名","歌手","专辑"};
+        for(int i=0;i<3;i++){
+            String raw=data.rawTag(i),fixed=TagText.repair(raw,data.path);
+            text.append(names[i]).append("    ").append(raw.isEmpty()?"未填写":raw).append("\n");
+            if(!raw.equals(fixed))text.append("修复后    ").append(fixed).append("\n");
+            text.append("\n");
+        }
+        text.append(!verified?"无法读取文件，仅显示索引内容。":
+            !data.repaired()?"未发现可自动修复的乱码。":
+            "当前显示"+(data.original()?"原文":"修复结果")+"。仅影响本机这首歌，不修改音乐文件。");
+        AlertDialog.Builder d=new AlertDialog.Builder(m).setTitle("MP3 标签").setMessage(text)
+            .setNegativeButton("关闭",null);
+        if(verified&&data.repaired())d.setPositiveButton(data.original()?"使用修复结果":"显示原文",
+            (dlg,i)->applyTags(selected,data,!data.original()));
+        d.show();
+    }
+    private void applyTags(Song selected,Song data,boolean useRaw){
+        SharedPreferences.Editor edit=m.prefs.edit();
+        if(useRaw)edit.putBoolean(data.tagKey(),true);else edit.remove(data.tagKey());
+        edit.apply();
+        data.original(useRaw);
+        if(selected!=data)selected.copyTags(data);
+        for(Song inQueue:m.queue)if(inQueue.key().equals(selected.key())&&inQueue!=selected)
+            inQueue.copyTags(data);
+        if(!m.queue.isEmpty()&&m.queue.get(m.index).key().equals(selected.key())){
+            m.title.setText(data.title);
+            if(m.song!=null)m.playingStatus();
+            m.syncPlayer();
+        }
+        serial.execute(()->{db.updateTags(selected);post(this::changed);});
+        m.message(useRaw?"已显示原始标签":"已使用修复结果");
     }
     void playlists(Song song){
         ArrayList<String> names=new ArrayList<>(Arrays.asList(db.words("SELECT DISTINCT name FROM lists WHERE name LIKE 'p:%' ORDER BY name")));

@@ -21,6 +21,7 @@ public class Main extends Activity {
     boolean resumed,lowRam;
     Updates updates;
     SettingsPage settingsPage;
+    TvNavigation tv;
     LinearLayout libraryPanel,filesPanel,playerPanel,mini,background;
     ImageView miniCover;
     TextView lyricMode;
@@ -100,9 +101,11 @@ public class Main extends Activity {
         add(header,mark,38,38,0);gap(header,8);
         TextView brand=text("L U M A",20,PAPER);brand.setTypeface(Typeface.DEFAULT_BOLD);add(header,brand,PHONE?76:94,-1,0);
         stamp=text("音乐库",14,MUTED);if(!PHONE)add(header,stamp,0,-1,1);else add(header,new Space(this),0,1,1);
-        add(header,button("曲库",shelf::menu),PHONE?46:68,PHONE?40:34,0);gap(header,7);
+        TextView libraryButton=button("曲库",shelf::menu);
+        add(header,libraryButton,PHONE?46:68,PHONE?40:34,0);gap(header,7);
         setting=button("音乐源",this::connect);add(header,setting,PHONE?64:82,PHONE?40:34,0);gap(header,7);
-        add(header,button(PHONE?"队列":"播放队列",this::showQueue),PHONE?46:92,PHONE?40:34,0);gap(header,7);
+        TextView queueButton=button(PHONE?"队列":"播放队列",this::showQueue);
+        add(header,queueButton,PHONE?46:92,PHONE?40:34,0);gap(header,7);
         add(header,button("设置",()->settings(false)),PHONE?46:68,PHONE?40:34,0);
         gap(root,16);
         LinearLayout body=line(PHONE);add(root,body,-1,0,1);
@@ -139,7 +142,7 @@ public class Main extends Activity {
         bar.setSecondaryProgressTintList(ColorStateList.valueOf(MINT));
         bar.setThumbTintList(ColorStateList.valueOf(PEACH));bar.setKeyProgressIncrement(30);
         bar.setPadding(px(9),0,px(9),0);
-        bar.setOnFocusChangeListener((v,f)->bar.setBackground(bg(f?0xff344355:0,0)));
+        bar.setOnFocusChangeListener((v,f)->bar.setBackground(bg(f?0xff344355:0,f&&!PHONE?PEACH:0)));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar s){}
             public void onStopTrackingTouch(SeekBar s){}
@@ -202,7 +205,10 @@ public class Main extends Activity {
             miniPlay=button("播放",this::toggle);miniPlay.setBackground(bg(PEACH,0));miniPlay.setTextColor(INK);
             add(mini,miniPlay,60,46,0);gap(mini,6);add(mini,button("下一首",()->step(1)),66,46,0);
             mini.setOnClickListener(v->expand(true));gap(libraryPanel,9);add(libraryPanel,mini,-1,68,0);
-        }else hint=text("方向键浏览     确认键打开或播放     返回键上一级     菜单键切换音乐源",12,MUTED);if(!PHONE)add(root,hint,-1,25,0);
+        }else{
+            hint=text("",13,MUTED);add(root,hint,-1,25,0);
+            tv=new TvNavigation(this,header,libraryButton,queueButton);
+        }
         setContentView(root);timer.post(tick);
         try{catalog=new Catalog(prefs);}
         catch(org.json.JSONException e){message("无法读取音乐库配置，原记录已保留");finish();return;}
@@ -227,11 +233,11 @@ public class Main extends Activity {
     void expand(boolean open){
         if(!PHONE){
             libraryPanel.setVisibility(open?View.GONE:View.VISIBLE);
-            hint.setText(open?"方向键选歌词     确认键跳转     返回键查看文件     菜单键切换音乐源":"方向键浏览     确认键打开或播放     返回键上一级     菜单键切换音乐源");
             lyrics.panel.setVisibility(open?View.VISIBLE:View.GONE);
-            if(open){lyrics.hold=1;lyrics.list.requestFocus();}
+            if(open){lyrics.hold=1;if(!lyrics.list.requestFocus())lyrics.panel.requestFocus();}
             else if(shelf.browsing())shelf.page.focusList();
             else list.requestFocus();
+            tv.update();
             return;
         }
         libraryPanel.setVisibility(open?View.GONE:View.VISIBLE);
@@ -255,7 +261,8 @@ public class Main extends Activity {
     final Runnable tick=new Runnable(){public void run(){
         if(resumed&&song!=null){
             long at=song.position(),len=song.duration;
-            clock.setText(song.reconnecting()?"重连中 · "+time(at):time(at)+" / "+time(len));
+            clock.setText(song.reconnecting()?"重连中 · "+time(at):song.seeking&&!song.paused?
+                "定位中 · "+time(at):song.buffering&&!song.paused?"缓冲中 · "+time(at):time(at)+" / "+time(len));
             if(len>0&&!bar.isPressed())bar.setProgress((int)Math.min(1000,at*1000/len));
             if(len>0)bar.setSecondaryProgress((int)Math.min(1000,(at+song.bufferedMs())*1000/len));
         }
@@ -317,7 +324,7 @@ public class Main extends Activity {
         stamp.setText(selected.shortcut()?catalog.owner(selected).name+" / "+selected.name:selected.name);
         if(lib!=null&&atRoot()&&!lib.shares(dir))folder.setText(selected.name);
     }
-    boolean atRoot(){return catalog.active==null||dir.equals(catalog.active.root);}
+    boolean atRoot(){return catalog==null||catalog.active==null||dir.equals(catalog.active.root);}
     void clearQueue(){
         cancelWarm();if(song!=null)song.cancel();
         lyrics.reset();shelf.serial.execute(()->shelf.db.queue(Collections.emptyList()));
@@ -348,8 +355,10 @@ public class Main extends Activity {
         Catalog.Entry selected=catalog.active;
         String path=requested.isEmpty()?selected.root:requested;
         if(!path.startsWith(selected.root))return;
+        if(tv!=null)tv.reset();
         int seq=++epoch;Library origin=lib;origin.resolver=getContentResolver();loading=true;current=null;expand(false);
         dir=path;
+        if(tv!=null)tv.update();
         boolean shares=origin.shares(path),root=path.equals(selected.root);
         folder.setText(shares?"共享目录":root?selected.name:path.substring(selected.root.length(),path.length()-1));
         amount.setText(shares?"正在获取共享列表…":"正在读取文件夹…");
@@ -367,9 +376,11 @@ public class Main extends Activity {
                         (entries.size()-tracks-files.cues.size())+" 个文件夹    /    "+tracks+" 首音乐"+(files.cues.isEmpty()?"":"  ·  "+files.cues.size()+" CUE"));
                     if(!root)entries.add(0,"../");
                     rows.notifyDataSetChanged();
+                    boolean focus=tv==null||tv.canFocusFiles();
                     if(!entries.isEmpty()){
-                        list.requestFocus();list.setSelection(select==null&&!root&&entries.size()>1?1:Math.max(0,entries.indexOf(select)));list.post(this::repaint);
-                    }else setting.requestFocus();
+                        if(focus)list.requestFocus();
+                        list.setSelection(select==null&&!root&&entries.size()>1?1:Math.max(0,entries.indexOf(select)));list.post(this::repaint);
+                    }else if(focus)setting.requestFocus();
                     catalog.remember(path);
                     if(resumed&&hasWindowFocus())updates.check(false);
                 });
@@ -377,10 +388,9 @@ public class Main extends Activity {
                 runOnUiThread(()->{
                     if(seq!=epoch||isDestroyed())return;
                     loading=false;
-                    String why=e.getMessage()==null?"请检查共享路径与账号":e.getMessage();
-                    if(e instanceof jcifs.smb.SmbAuthException)why="请检查账号、密码或共享权限";
-                    else if(shares)why="无法列出共享，请检查连接或填 主机/共享名";
-                    amount.setText("连接失败 · "+why);setting.requestFocus();
+                    String why=origin.local()?"本地目录不可用，请检查授权":SmbIssue.of(e).browse(shares);
+                    amount.setText("连接失败 · "+why);
+                    if(tv==null||tv.canFocusFiles())setting.requestFocus();
                     if(!root){entries.add("../");rows.notifyDataSetChanged();}
                 });
             }
@@ -391,7 +401,12 @@ public class Main extends Activity {
         String path=dir.substring(0,dir.length()-1);int slash=path.lastIndexOf('/')+1;
         load(path.substring(0,slash),path.substring(slash)+"/");
     }
+    @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(tv!=null&&tv.key(event))return true;
+        return super.dispatchKeyEvent(event);
+    }
     public void onBackPressed(){
+        if(tv!=null&&tv.back())return;
         if((PHONE?playerPanel:lyrics.panel).getVisibility()==View.VISIBLE){expand(false);return;}
         if(shelf.browsing()){shelf.page.back();return;}
         if(!atRoot()&&lib!=null){up();return;}
@@ -455,6 +470,14 @@ public class Main extends Activity {
         if(prior.paused||warm==null||repeat>1||route!=prior.route||index+1>=queue.size()||warm.item!=queue.get(index+1))return;
         begin(index+1,0,prior);
     }
+    void advanceCue(Engine current){
+        if(repeat>1||route!=current.route||index+1>=queue.size()||!current.continueCue(queue.get(index+1)))return;
+        index++;
+        cancelWarm();
+        lyrics.reset();lyricSpace(true);
+        bar.setProgress(0);bar.setSecondaryProgress(0);
+        trackInfo(current.input,current.output,null,true);
+    }
     void begin(int at,long resume,Engine prior){
         Song selected=queue.get(at);
         Library origin=prior!=null?warm.library:selected.id.equals(queueId)&&queueLib!=null?queueLib:shelf.source(selected.id);
@@ -473,17 +496,26 @@ public class Main extends Activity {
         repaint();if(!PHONE)getWindow().addFlags(128);syncPlayer();if(prior==null)player.execute(song);
     }
     void post(Engine job,Runnable action){runOnUiThread(()->{if(song==job&&!isDestroyed())action.run();});}
-    void playing(String src,String out,byte[] image){
-        Engine job=song;Song s=job.item;
-        title.setText(s.title);
+    void playingStatus(){
+        Song s=song.item;
         status.setText((s.artist.isEmpty()?(song.paused?"已暂停":"正在播放"):s.artist)+"    /    "+(index+1)+"  ·  "+queue.size());
-        source.setText("音源   "+src);format.setText("输出   "+out);sleeve.cover(image);syncPlayer();
+    }
+    void playing(String src,String out,byte[] image){
+        trackInfo(src,out,image,false);
+    }
+    void trackInfo(String src,String out,byte[] image,boolean continued){
+        Engine job=song;Song s=job.item;
+        title.setText(s.title);playingStatus();
+        source.setText("音源   "+src);format.setText("输出   "+out);
+        if(!continued)sleeve.cover(image);
+        syncPlayer();
         shelf.serial.execute(()->shelf.db.add(Index.REC,s));
         if(image!=null)extras.execute(()->shelf.thumbs.save(s,false,image));
         lyrics.load(job);shelf.remember();
         if(sleeve.bitmap==null)Covers.load(this,job);
         if(index+1<queue.size()&&repeat<2&&route<3){
             Song next=queue.get(index+1);
+            if(s.followedBy(next))return;
             Library origin=queueId.equals(next.id)?queueLib:shelf.source(next.id);
             if(origin!=null){warm=new Engine(this,origin,next);player.execute(warm);}
         }

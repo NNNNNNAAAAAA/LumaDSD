@@ -7,7 +7,11 @@ import java.util.*;
 
 final class Index extends SQLiteOpenHelper {
     static final String OFF="offline",FAV="@fav",REC="@recent",QUEUE="@queue";
-    Index(Context c){super(c,"tracks.db",null,2);setWriteAheadLoggingEnabled(true);}
+    private final SharedPreferences prefs;
+    Index(Context c){
+        super(c,"tracks.db",null,2);setWriteAheadLoggingEnabled(true);
+        prefs=c.getSharedPreferences("library",Context.MODE_PRIVATE);
+    }
     public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE music(k TEXT PRIMARY KEY,lib TEXT,path TEXT,start INTEGER,stop INTEGER,cue INTEGER,title TEXT,artist TEXT,album TEXT,genre TEXT,art TEXT,lrc TEXT,scan INTEGER DEFAULT 0)");
         db.execSQL("ALTER TABLE music ADD COLUMN fingerprint TEXT");
@@ -32,7 +36,7 @@ final class Index extends SQLiteOpenHelper {
     void put(Song s,long stamp,String fingerprint){
         ContentValues v=new ContentValues();
         v.put("k",s.key());v.put("lib",s.id);v.put("path",s.path);v.put("start",s.from);v.put("stop",s.to);
-        v.put("cue",s.cue);v.put("title",s.title);v.put("artist",s.artist);v.put("album",s.album);
+        v.put("cue",s.cue);putTags(v,s);
         v.put("genre",s.genre);v.put("art",s.art);v.put("lrc",s.lrc);
         if(stamp>0)v.put("scan",stamp);
         if(fingerprint!=null)v.put("fingerprint",fingerprint);
@@ -40,21 +44,27 @@ final class Index extends SQLiteOpenHelper {
         if(stamp==0){
             if(d.insertWithOnConflict("music",null,v,SQLiteDatabase.CONFLICT_IGNORE)<0){
                 v.remove("title");v.remove("artist");v.remove("album");v.remove("genre");
-                if(!s.title.equals(Song.stem(s.file())))v.put("title",s.title);
-                if(!s.artist.isEmpty())v.put("artist",s.artist);
-                if(!s.album.isEmpty())v.put("album",s.album);
+                if(!s.title.equals(Song.stem(s.file())))v.put("title",s.rawTag(0));
+                if(!s.artist.isEmpty())v.put("artist",s.rawTag(1));
+                if(!s.album.isEmpty())v.put("album",s.rawTag(2));
                 if(!s.genre.isEmpty())v.put("genre",s.genre);
                 d.update("music",v,"k=?",new String[]{s.key()});
             }
         }else d.replaceOrThrow("music",null,v);
     }
-    static Song read(Cursor c){
+    private static void putTags(ContentValues v,Song s){
+        v.put("title",s.rawTag(0));v.put("artist",s.rawTag(1));v.put("album",s.rawTag(2));
+    }
+    void updateTags(Song s){
+        ContentValues v=new ContentValues();putTags(v,s);
+        db().update("music",v,"k=?",new String[]{s.key()});
+    }
+    Song read(Cursor c){
         Song s=new Song(c.getString(1),c.getString(2));s.from=c.getLong(3);s.to=c.getLong(4);s.cue=c.getInt(5)>0;
         s.title=c.getString(6);s.artist=c.getString(7);s.album=c.getString(8);s.genre=c.getString(9);s.art=c.getString(10);s.lrc=c.getString(11);
-        if(!s.cue&&s.format().equals("MP3")){
-            s.title=TagText.repair(s.title,s.path);
-            s.artist=TagText.repair(s.artist,s.path);
-            s.album=TagText.repair(s.album,s.path);
+        if(s.mp3()){
+            for(int i=0;i<3;i++)s.setTag(i,s.rawTag(i));
+            if(s.repaired()&&prefs.getBoolean(s.tagKey(),false))s.original(true);
         }
         return s;
     }

@@ -3,6 +3,7 @@ package net.lumadsd.tv;
 import java.io.*;
 import java.util.ArrayDeque;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /** One SMB reader owns all I/O after probing. Only the decoder consumes queued source bytes. */
 final class ReadAhead implements Closeable {
@@ -11,10 +12,14 @@ final class ReadAhead implements Closeable {
         void reopen() throws IOException;
     }
     static final class Permanent extends IOException {
-        Permanent(String reason){super(reason);}
+        final boolean reset;
+        Permanent(String reason){this(reason,true);}
+        Permanent(String reason,boolean reset){super(reason);this.reset=reset;}
     }
     private static final int[] DELAYS={250,1000,2500,3000,3500,4000,4000,4000,4000};
-    static final int BLOCK=256*1024;
+    // jcifs-ng reserves protocol overhead under the 64 KiB limit. Four
+    // 63 KiB payloads avoid a fifth tiny request on the common SMB2 path.
+    static final int BLOCK=4*63*1024;
     static final int MIB=1024*1024;
     private static final class Block {
         final byte[] bytes=new byte[BLOCK];
@@ -46,7 +51,7 @@ final class ReadAhead implements Closeable {
         return Math.min(lowRam?40L*MIB:max,headroom);
     }
     synchronized void trim(){
-        capacity=Math.min(capacity,2*MIB);
+        capacity=Math.min(capacity,2*MIB/BLOCK*BLOCK);
         spare.clear();
         if(queue.size()>capacity/BLOCK){
             generation++;
@@ -137,7 +142,13 @@ final class ReadAhead implements Closeable {
         while(!queue.isEmpty())spare.addLast(queue.removeFirst());
         buffered=0;generation++;error=null;
     }
-    synchronized int read(byte[] dst,long at,int length) throws IOException{
+    static final int PENDING=-1;
+    int read(byte[] dst,long at,int length) throws IOException{
+        return read(dst,at,length,0);
+    }
+    // Let the decoder pause a nearly empty output before a long network stall.
+    // PENDING never consumes data. The caller resumes the same read without a timeout.
+    synchronized int read(byte[] dst,long at,int length,long waitMs) throws IOException{
         if(closed)throw new IOException("SMB reader closed");
         if(at<0||length<0||length>dst.length)throw new IOException("Invalid read");
         if(length==0||at>=size)return 0;
@@ -149,7 +160,14 @@ final class ReadAhead implements Closeable {
         if(!closed&&buffered==0&&error==null){
             waitingSince=System.nanoTime();
             try{
-                while(!closed&&buffered==0&&error==null)wait();
+                while(!closed&&buffered==0&&error==null){
+                    if(waitMs<=0)wait();
+                    else{
+                        long left=TimeUnit.MILLISECONDS.toNanos(waitMs)-(System.nanoTime()-waitingSince);
+                        if(left<=0)return PENDING;
+                        TimeUnit.NANOSECONDS.timedWait(this,left);
+                    }
+                }
             }catch(InterruptedException ex){throw new InterruptedIOException();}
             finally{waitNanos+=System.nanoTime()-waitingSince;waitingSince=0;}
         }
@@ -171,13 +189,13 @@ final class ReadAhead implements Closeable {
         position+=n;buffered-=n;
     }
     // Start promptly on a slow share. Short songs and the end of a file need no extra wait.
-    synchronized void prime(long waitMs) throws InterruptedException{
+    synchronized void prime(long waitMs,BooleanSupplier superseded) throws InterruptedException{
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(waitMs);
         long wanted=Math.min(capacity,bytesPerSecond>0?3*bytesPerSecond:BLOCK);
         while(!closed&&position>=0&&error==null&&position+buffered<size&&buffered<wanted&&queue.size()<capacity/BLOCK){
             long left=deadline-System.nanoTime();
-            if(left<=0)return;
-            TimeUnit.NANOSECONDS.timedWait(this,left);
+            if(left<=0||superseded.getAsBoolean())return;
+            TimeUnit.NANOSECONDS.timedWait(this,Math.min(left,TimeUnit.MILLISECONDS.toNanos(40)));
         }
     }
     synchronized int available(){return buffered;}

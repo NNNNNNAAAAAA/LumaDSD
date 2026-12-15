@@ -12,8 +12,6 @@ import jcifs.CIFSContext;
 import jcifs.SmbConstants;
 import jcifs.dcerpc.DcerpcHandle;
 import jcifs.dcerpc.msrpc.MsrpcShareEnum;
-import jcifs.context.BaseContext;
-import jcifs.config.PropertyConfiguration;
 import jcifs.smb.*;
 import android.content.ContentResolver;
 import android.database.Cursor;
@@ -123,18 +121,7 @@ final class Library {
         }
     }
     private synchronized CIFSContext context() throws Exception{
-        if(ctx!=null)return ctx;
-        Properties p=new Properties();
-        p.setProperty("jcifs.smb.client.minVersion","SMB202");
-        p.setProperty("jcifs.smb.client.maxVersion","SMB302");
-        p.setProperty("jcifs.smb.client.connTimeout","5500");
-        p.setProperty("jcifs.smb.client.responseTimeout","11000");
-        p.setProperty("jcifs.smb.client.soTimeout","15000");
-        p.setProperty("jcifs.resolveOrder","DNS");
-        CIFSContext base=new BaseContext(new PropertyConfiguration(p));
-        String[] parts=login.split("\\\\",2);
-        ctx=login.isEmpty()?base.withGuestCrendentials():base.withCredentials(
-            new NtlmPasswordAuthenticator(parts.length>1?parts[0]:"",parts[parts.length-1],pass));
+        if(ctx==null)ctx=SmbClient.forLibrary(login,pass);
         return ctx;
     }
     SmbFile smb(String relative) throws Exception{
@@ -235,7 +222,10 @@ final class Library {
             if(disk!=null){disk.seek(at);return disk.read(b,0,n);}
             if(remote==null)throw new IOException("SMB handle unavailable");
             try{remote.seek(at);return remote.read(b,0,n);}
-            catch(SmbAuthException e){throw new ReadAhead.Permanent("共享访问被拒绝，请检查权限");}
+            catch(IOException e){
+                if(SmbIssue.of(e)==SmbIssue.DENIED)throw new ReadAhead.Permanent(SmbIssue.DENIED.message(false,false),false);
+                throw e;
+            }
         }
         public void reopen()throws IOException{
             if(local())throw new IOException("Not a network source");
@@ -248,7 +238,7 @@ final class Library {
             }catch(Exception e){
                 try{close();}catch(IOException ignored){}
                 if(e instanceof ReadAhead.Permanent)throw (ReadAhead.Permanent)e;
-                if(e instanceof SmbAuthException)throw new ReadAhead.Permanent("共享访问被拒绝，请检查权限");
+                if(SmbIssue.of(e)==SmbIssue.DENIED)throw new ReadAhead.Permanent(SmbIssue.DENIED.message(false,true),false);
                 throw new IOException("SMB reconnect failed",e);
             }
         }

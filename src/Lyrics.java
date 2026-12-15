@@ -32,7 +32,7 @@ final class Lyrics {
         LinearLayout top=m.line(false);m.add(panel,top,-1,38,0);
         label=m.text("歌词",13,Main.MINT);m.add(top,label,0,-1,1);
         m.add(top,m.button("歌词设置",this::settings),80,36,0);
-        if(!Main.PHONE){m.gap(top,8);m.add(top,m.button("文件列表",()->m.expand(false)),82,36,0);}
+        if(!Main.PHONE){m.gap(top,8);m.add(top,m.button("返回列表",()->m.expand(false)),82,36,0);}
         list=new ListView(m);list.setDivider(null);list.setVerticalScrollBarEnabled(false);
         list.setSelector(new android.graphics.drawable.ColorDrawable(0x44385463));
         list.setOnTouchListener((v,e)->{hold=SystemClock.uptimeMillis()+3500;return false;});
@@ -126,7 +126,7 @@ final class Lyrics {
             if(!job.embedded.isEmpty()){display(job,v,job.embedded,"内嵌歌词",s.from);return;}
             if(f.exists())try{display(job,v,Song.decode(java.nio.file.Files.readAllBytes(f.toPath())),"缓存歌词",0);return;}catch(Exception ignored){}
             if(prefs.getBoolean("online",false)&&!s.artist.isEmpty()&&!job.cancelled){
-                search(job,v,null);return;
+                search(job,s,v,null);return;
             }
             display(job,v,"",s.artist.isEmpty()?"缺少歌手":"暂无歌词",0);
         });
@@ -149,17 +149,17 @@ final class Lyrics {
             return new JSONArray(data.toString("UTF-8"));
         }finally{c.disconnect();}
     }
-    void save(Engine job,int v,String text,boolean manual){
-        if(job.cancelled||v!=version)return;
-        File f=cache(job.item);
+    void save(Engine job,Song source,int v,String text,boolean manual){
+        if(job.cancelled||job.item!=source||v!=version)return;
+        File f=cache(source);
         try{
             java.nio.file.Files.write(f.toPath(),text.getBytes(StandardCharsets.UTF_8));
             prefs.edit().putBoolean("manual."+f.getName(),manual).apply();
         }catch(IOException ignored){}
         display(job,v,text,manual?"手动匹配":"在线歌词",0);
     }
-    void search(Engine job,int v,String q){
-        Song s=job.item;
+    void search(Engine job,Song s,int v,String q){
+        if(job.cancelled||job.item!=s||v!=version)return;
         try{
             JSONArray results=find(q==null?"track_name="+enc(s.title)+"&artist_name="+enc(s.artist):"q="+enc(q));
             ArrayList<String> names=new ArrayList<>(),texts=new ArrayList<>();
@@ -171,23 +171,23 @@ final class Lyrics {
                 if(q==null){
                     if(!s.title.equalsIgnoreCase(title)||!s.artist.equalsIgnoreCase(artist))continue;
                     if(job.duration>0&&Math.abs(job.duration/1000-sec)>4)continue;
-                    if(!obj.isNull("syncedLyrics")){save(job,v,text,false);return;}
+                    if(!obj.isNull("syncedLyrics")){save(job,s,v,text,false);return;}
                 }
                 names.add(title+" · "+artist+"  "+m.time(sec*1000L)+(obj.isNull("syncedLyrics")?" 纯文本":" 同步"));
                 texts.add(text);
             }
             if(q==null){
-                if(!texts.isEmpty()){save(job,v,texts.get(0),false);return;}
+                if(!texts.isEmpty()){save(job,s,v,texts.get(0),false);return;}
             }else{
                 m.post(job,()->{
                     if(v!=version)return;
                     m.shelf.select("选择歌词版本",names.toArray(new String[0]),i->
-                        m.extras.execute(()->save(job,v,texts.get(i),true)));
+                        m.extras.execute(()->save(job,s,v,texts.get(i),true)));
                 });
                 return;
             }
         }catch(Exception ex){
-            if(q!=null){m.post(job,()->m.message("在线搜索失败，请检查网络"));return;}
+            if(q!=null){m.post(job,()->{if(v==version)m.message("在线搜索失败，请检查网络");});return;}
         }
         display(job,v,"","暂无歌词",0);
     }
@@ -204,17 +204,18 @@ final class Lyrics {
     void settings(){
         Engine job=m.song;
         if(job==null){m.settings(true);return;}
+        Song selected=job.item;
         m.shelf.select("本首歌词",new String[]{"手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
             "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置"},i->{
             if(i==5){m.settings(true);return;}
-            if(m.song!=job){m.message("曲目已切换，请重新打开");return;}
+            if(m.song!=job||job.item!=selected){m.message("曲目已切换，请重新打开");return;}
             if(i==0){
                 m.shelf.input("将搜索词发送至 LRCLIB","歌名和歌手",q->{
-                    if(m.song!=job)return;
-                    int v=++version;m.message("正在搜索歌词…");m.extras.execute(()->search(job,v,q));
+                    if(m.song!=job||job.item!=selected){m.message("曲目已切换，请重新打开");return;}
+                    int v=++version;m.message("正在搜索歌词…");m.extras.execute(()->search(job,selected,v,q));
                 });return;
             }
-            if(i==4){cache(job.item).delete();load(job);return;}
+            if(i==4){cache(selected).delete();load(job);return;}
             delta=i==3?0:delta+(i==1?200:-200);prefs.edit().putLong(key,delta).apply();refreshLabel();
             m.message("歌词偏移 "+delta+" ms");
         });

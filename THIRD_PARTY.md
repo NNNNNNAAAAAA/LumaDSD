@@ -8,4 +8,6 @@ The MIT license applies to original LumaDSD code. The packages in deps.txt retai
 - [SLF4J API and NOP 1.7.36](https://github.com/qos-ch/slf4j/tree/v_1.7.36), copyright QOS.ch Sarl, MIT.
 - [juniversalchardet 2.4.0](https://github.com/albfernandez/juniversalchardet), copyright the Mozilla, juniversalchardet and port contributors. Unmodified charset detection library used under the LGPL 3.0 option. [Corresponding source](https://repo.maven.apache.org/maven2/com/github/albfernandez/juniversalchardet/2.4.0/juniversalchardet-2.4.0-sources.jar).
 
+- [pypinyin 0.55.0](https://pypi.org/project/pypinyin/0.55.0/) (MIT, see licenses/Pinyin.txt). The offline Han reading table is derived from its pinyin_dict.json. To regenerate it, save the release wheel as local/pinyin.whl and run `python qa/pinyin.py`. The app does not require Python.
+
 To modify and relink a dependency, substitute its rebuilt Maven artifact under local/libs/ or local/ff8.aar, update the matching SHA-256 in deps.txt and run build.ps1 -Dependencies with a new output directory or clean checkout. Development builds are locally signed. You can install your own rebuild after removing a differently signed installation. Reverse engineering to debug modifications to LGPL libraries is permitted. These components are provided without warranty.

@@ -12,6 +12,28 @@ import java.nio.*;
 import java.nio.charset.*;
 class CoreTest {
     public static void main(String[] args) throws Exception {
+        Initials keys=new Initials();
+        Song sample=new Song("local","Folder/Track01.flac");
+        sample.artist="周杰倫";sample.album="我很忙";sample.title="青花瓷";
+        keys.prepare(sample);
+        for(String q:new String[]{"ZJL","z j l","Ｚｊｌ","Qhc","青花","qinghuaci","周杰","whm","Folder/Track"})
+            assert keys.matches(sample,new Initials.Query(q)):q;
+        assert !keys.matches(sample,new Initials.Query("zxy"));
+        assert keys.matches(sample,new Initials.Query("Z"));
+        assert keys.matches(sample,new Initials.Query("Q"));
+        assert !keys.matches(sample,new Initials.Query("F"));
+        assert !keys.matches(sample,new Initials.Query("!"));
+        for(String[] pair:new String[][]{
+            {"张学友","ZXY"},{"张學友","zxy"},{"蔡依林","cyl"},{"鄧麗君","DLJ"},
+            {"重庆音乐会","cqyyh"},{"樂隊","yd"},{"单依纯","syc"},{"Jay Chou","JC"},
+            {"Été à Noël","ean"},{"G.E.M. 邓紫棋","gemdzq"},{"星空 Live","XKL"}}){
+            assert keys.get(pair[0]).matches(new Initials.Query(pair[1])):pair[0];
+        }
+        List<String> sorted=Arrays.asList("周杰伦","2026","《青花瓷》","Été","阿里山");
+        sorted.sort(Comparator.comparing(s->keys.get(s).sort));
+        assert sorted.equals(Arrays.asList("阿里山","Été","《青花瓷》","周杰伦","2026")):sorted;
+        for(int i=0;i<5;i++)assert keys.get(sorted.get(i)).section==Initials.ABC.indexOf("aeqz#".charAt(i));
+        System.out.println("PASS: offline initials, mixed scripts, pinyin, field search, A-Z sections");
         Lrc l = Lrc.parse("[offset:+200]\n[00:02.30][00:04.300]Two\n[00:02.3]二\n[00:01.00]One");
         assert l.timed && l.lines.size()==3;
         assert l.index(799)==-1 && l.index(800)==0;
@@ -70,5 +92,5 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(test, encoding='utf-8')
     dep = str(root / 'local/libs/juniversalchardet-2.4.0.jar')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Lrc', 'Dop', 'CueText')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Lrc', 'Dop', 'CueText', 'Initials', 'Han')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

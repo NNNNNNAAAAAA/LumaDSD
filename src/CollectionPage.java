@@ -19,6 +19,9 @@ final class CollectionPage extends LinearLayout {
     final TextView[] tabs=new TextView[TABS.length];
     final TextView shuffle,count,sort,back,scan,empty;
     final ListView list;
+    final Alphabet rail;
+    final TextView az;
+    Initials keys=new Initials();
     final EditText search;
     final LinearLayout toolbar,strip;
     final ArrayDeque<State> history=new ArrayDeque<>();
@@ -52,7 +55,7 @@ final class CollectionPage extends LinearLayout {
         back=m.button("‹ 文件",this::back);m.add(toolbar,back,61,36,0);m.gap(toolbar,7);
         search=new EditText(m);search.setSingleLine();search.setTextSize(0,m.px(14));
         search.setPadding(m.px(10),0,m.px(8),0);search.setTextColor(Main.PAPER);search.setHintTextColor(Main.MUTED);
-        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);search.setHint("搜索歌曲、歌手、专辑");
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);search.setHint("歌名 / 歌手 / 拼音首字母");
         search.setBackground(m.bg(0xff243441,0));m.add(toolbar,search,0,36,1);m.gap(toolbar,7);
         search.setOnFocusChangeListener((v,f)->v.setBackground(m.bg(0xff243441,f?Main.PEACH:0)));
         search.setOnEditorActionListener((v,id,e)->{hideSearch();focusList();return true;});
@@ -64,6 +67,9 @@ final class CollectionPage extends LinearLayout {
                 if(!q.equals(state.query)){state.query=q;render(false);}
             }
         });
+        if(!Main.PHONE){
+            m.add(toolbar,m.button("首字母",()->Alphabet.panel(this)),67,36,0);m.gap(toolbar,7);
+        }
         scan=m.button("扫描",()->{hideSearch();shelf.scanMenu();});m.add(toolbar,scan,53,36,0);
         strip=m.line(false);m.add(this,strip,-1,47,0);
         for(int i=0;i<tabs.length;i++){
@@ -83,6 +89,8 @@ final class CollectionPage extends LinearLayout {
         shuffle.setTextColor(Main.PEACH);shuffle.setBackground(m.bg(0xff352e2b,0));
         m.add(actions,shuffle,99,34,0);m.gap(actions,10);
         count=m.text("",13,Main.MUTED);m.add(actions,count,0,-1,1);
+        az=m.button("A–Z",()->Alphabet.panel(this));az.setVisibility(GONE);
+        if(Main.PHONE){m.add(actions,az,45,34,0);m.gap(actions,7);}
         sort=m.button("排序",this::sort);m.add(actions,sort,79,34,0);
         m.gap(this,4);
         list=new ListView(m);list.setAdapter(adapter);
@@ -104,9 +112,11 @@ final class CollectionPage extends LinearLayout {
             public void onItemSelected(AdapterView<?> v,View row,int pos,long id){paint();}
             public void onNothingSelected(AdapterView<?> v){paint();}
         });
-        list.setOnFocusChangeListener((v,f)->paint());m.add(this,list,-1,0,1);
+        list.setOnFocusChangeListener((v,f)->paint());
+        FrameLayout area=new FrameLayout(m);m.add(this,area,-1,0,1);area.addView(list,-1,-1);
         empty=m.text("",15,Main.MUTED);empty.setSingleLine(false);empty.setGravity(Gravity.CENTER);
-        m.add(this,empty,-1,0,1);list.setEmptyView(empty);
+        area.addView(empty,-1,-1);list.setEmptyView(empty);
+        rail=Main.PHONE?new Alphabet(this,area):null;
     }
     void styleTabs(){
         int selected=!state.query.isEmpty()?SONGS:history.isEmpty()?state.type:history.peekLast().type;
@@ -177,9 +187,11 @@ final class CollectionPage extends LinearLayout {
         loading=true;
         shelf.serial.execute(()->{
             ArrayList<Song> data=shelf.db.query(Index.ORDER);
+            Initials prepared=new Initials();
+            for(Song song:data)prepared.prepare(song);
             shelf.post(()->{
                 if(request!=version)return;
-                all=data;loading=false;highlight();render(true);
+                keys=prepared;all=data;loading=false;highlight();render(true);
                 if(focus&&isShown()&&!Main.PHONE)focusList();
             });
         });
@@ -225,7 +237,7 @@ final class CollectionPage extends LinearLayout {
         styleTabs();rows.clear();shown.clear();
         strip.setVisibility(inQueue()?GONE:VISIBLE);
         scan.setVisibility(inQueue()?GONE:VISIBLE);
-        search.setHint(inQueue()?"搜索播放队列":"搜索歌曲、歌手、专辑");
+        search.setHint(inQueue()?"队列 / 拼音首字母":"歌名 / 歌手 / 拼音首字母");
         back.setText(history.isEmpty()&&state.query.isEmpty()?"‹ 文件":"‹ 返回");
         boolean find=!state.query.isEmpty();
         boolean music=find||state.type==SONGS||state.type==TRACKS||inQueue();
@@ -234,14 +246,14 @@ final class CollectionPage extends LinearLayout {
         int mode=m.prefs.getInt("songSort",0);
         sort.setText(music?SORT[mode]+" ↕":"名称 ↕");
         if(music){
-            String needle=state.query.toLowerCase(Locale.ROOT);
+            Initials.Query needle=find?new Initials.Query(state.query):null;
             for(Song s:inQueue()?m.queue:find?all:tracks()){
-                if(find&&!(s.title+"\n"+s.artist+"\n"+s.album+"\n"+s.path).toLowerCase(Locale.ROOT).contains(needle))continue;
+                if(find&&!keys.matches(s,needle))continue;
                 shown.add(s);
             }
             if(inQueue())sort.setText("定位当前");
             else if(find||state.type==SONGS||state.orderChosen){
-                shown.sort(Comparator.comparing(s->field(s,mode),String.CASE_INSENSITIVE_ORDER));
+                shown.sort(Comparator.comparing(s->keys.get(field(s,mode)).sort));
             }else sort.setText("排序 ↕");
             for(Song s:shown){
                 String artist=s.artist.isEmpty()?"未知艺术家":s.artist;
@@ -259,6 +271,10 @@ final class CollectionPage extends LinearLayout {
         shuffle.setEnabled(!shown.isEmpty());shuffle.setAlpha(shown.isEmpty()?.45f:1f);
         empty.setText(loading?"正在读取曲库…":find?"没有匹配的歌曲":state.type==PLAYLISTS?"在歌曲右侧点「⋯」添加到新歌单":
             all.isEmpty()?"曲库还没有歌曲\n\n点右上角「扫描」选择音乐库":"这里还没有歌曲");
+        if(rail!=null){
+            boolean indexed=music?!inQueue()&&(find||state.type==SONGS||state.orderChosen):state.type!=MORE&&state.type!=PLAYLISTS;
+            rail.reset(indexed,music,mode,!music&&m.prefs.getBoolean("reverseGroups",false));
+        }
         adapter.notifyDataSetChanged();
         if(!rows.isEmpty()){
             if(!restore)list.setSelection(0);
@@ -294,7 +310,7 @@ final class CollectionPage extends LinearLayout {
             String title=name;
             rows.add(new Row(name,description,first,()->openTracks(title,group,null)));
         }
-        rows.sort(Comparator.comparing(r->r.label,String.CASE_INSENSITIVE_ORDER));
+        rows.sort(Comparator.comparing(r->keys.get(r.label).sort));
         if(m.prefs.getBoolean("reverseGroups",false))Collections.reverse(rows);
     }
     boolean options(int i){

@@ -25,12 +25,16 @@ public class Main extends Activity {
     float scale;
     SharedPreferences prefs;
     Library lib,queueLib;
+    Catalog catalog;
+    LibraryMenu libraries;
+    String queueId;
     String dir="",playingDir="",playingFile="",art;
     File local;
     int epoch,index,repeat;
     long lastBack;
     ArrayList<String> entries=new ArrayList<>(),queue=new ArrayList<>();
     final ExecutorService browser=Executors.newFixedThreadPool(2),player=Executors.newSingleThreadExecutor();
+    final ExecutorService localBrowser=Executors.newSingleThreadExecutor();
     final Handler timer=new Handler(Looper.getMainLooper());
     Library.Folder current;
     Engine song;
@@ -88,7 +92,7 @@ public class Main extends Activity {
         add(header,button("播放队列",this::showQueue),94,34,0);gap(header,9);
         add(header,button("根目录",()->load("",null)),78,34,0);gap(header,9);
         }else{add(header,button("队列",this::showQueue),56,40,0);gap(header,7);}
-        setting=button(PHONE?"音乐源":"连接 SMB",this::connect);add(header,setting,PHONE?76:98,PHONE?40:34,0);
+        setting=button("音乐库",this::connect);add(header,setting,PHONE?76:98,PHONE?40:34,0);
         gap(root,16);
         LinearLayout body=line(PHONE);add(root,body,-1,0,1);
         LinearLayout left=playerPanel=line(true);
@@ -133,7 +137,7 @@ public class Main extends Activity {
         if(PHONE){
             add(body,right,-1,0,1);
             LinearLayout nav=line(false);add(right,nav,-1,44,0);
-            add(nav,button("上一级",()->{if(!dir.isEmpty())up();}),72,40,0);gap(nav,7);
+            add(nav,button("上一级",()->{if(!atRoot())up();else connect();}),72,40,0);gap(nav,7);
             add(nav,button("根目录",()->load("",null)),72,40,0);gap(nav,10);
             add(nav,stamp,0,40,1);gap(right,10);
         }else add(body,right,0,-1,1);
@@ -155,12 +159,13 @@ public class Main extends Activity {
             miniPlay=button("播放",this::toggle);miniPlay.setBackground(bg(PEACH,0));miniPlay.setTextColor(INK);
             add(mini,miniPlay,60,46,0);gap(mini,6);add(mini,button("下一首",()->step(1)),66,46,0);
             mini.setOnClickListener(v->expand(true));gap(right,9);add(right,mini,-1,68,0);
-        }else hint=text("方向键浏览     确认键打开或播放     返回键上一级     菜单键连接共享",12,MUTED);if(!PHONE)add(root,hint,-1,25,0);
+        }else hint=text("方向键浏览     确认键打开或播放     返回键上一级     菜单键切换音乐库",12,MUTED);if(!PHONE)add(root,hint,-1,25,0);
         setContentView(root);timer.post(tick);
-        String password="";
-        try{password=Library.crypt(prefs.getString("secret",""),false);}catch(Exception ignored){}
-        lib=new Library(prefs.getString("address",Library.DEFAULT),prefs.getString("user",""),password,local);
-        if(prefs.contains("address"))load(prefs.getString("dir",""),null);
+        try{catalog=new Catalog(prefs);}
+        catch(org.json.JSONException e){message("无法读取音乐库配置，原记录已保留");finish();return;}
+        libraries=new LibraryMenu(this,catalog);
+        stamp.setOnClickListener(v->connect());
+        if(catalog.active!=null)activate(catalog.active);
         else {setting.requestFocus();connect();}
     }
     void expand(boolean open){
@@ -194,84 +199,112 @@ public class Main extends Activity {
         t.setInputType(InputType.TYPE_CLASS_TEXT|(secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
         add(box,t,-1,46,0);return t;
     }
-    void connect(){
-        LinearLayout form=line(true);form.setPadding(px(19),px(6),px(19),0);
-        add(form,text("只填 IP 可浏览共享，也可填写完整路径",13,MINT),-1,21,0);
-        EditText host=input(form,"服务器 IP 或 主机/共享名/目录",lib.local()?Library.DEFAULT:lib.address,false);
-        EditText user=input(form,"用户名 · 访客留空",lib.login,false);
-        EditText pass=input(form,"密码 · 仅在本机加密保存","",true);
-        String saved=Library.server(prefs.getString("address",""));
-        if(!saved.isEmpty()&&!prefs.getString("secret","").isEmpty())pass.setHint("同一主机与账号可留空以复用密码");
-        add(form,text("建议使用只读账号。密码仅在设备上保存。",12,MUTED),-1,26,0);
-        AlertDialog dlg=new AlertDialog.Builder(this).setTitle("连接音乐库").setView(form)
-            .setPositiveButton("连接",(d,i)->{
-                String address=Library.normalize(host.getText().toString()),login=user.getText().toString().trim(),secret=pass.getText().toString();
-                if(!Library.validServer(Library.server(address))){message("请填写服务器 IP 或主机名");connect();return;}
-                if(secret.isEmpty()&&!login.isEmpty()&&login.equals(prefs.getString("user",""))&&
-                    Library.server(address).equalsIgnoreCase(saved)){
-                    try{secret=Library.crypt(prefs.getString("secret",""),false);}catch(Exception ignored){}
-                }
-                lib=new Library(address,login,secret,local);load("",null);
-            }).setNegativeButton("取消",null).setNeutralButton("本地目录",(d,i)->openLocal()).create();
-        dlg.show();dlg.getWindow().setLayout(px(PHONE?362:564),-2);
-        if(lib.address.isEmpty()||lib.local())host.requestFocus();else user.requestFocus();
-    }
+    void connect(){libraries.open();}
     void openLocal(){
-        if(PHONE){
-            try{
-                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),71);
-                return;
-            }catch(ActivityNotFoundException ignored){}
+        if(!PHONE){
+            new AlertDialog.Builder(this).setTitle("本地音乐")
+                .setItems(new String[]{"选择设备文件夹","应用 Music 目录"},(d,i)->{
+                    if(i==0)pickFolder();else addLocal("local","本地音乐");
+                }).show();
+        }else pickFolder();
+    }
+    void pickFolder(){
+        try{
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),71);
+        }catch(ActivityNotFoundException ignored){
+            message("系统没有文件夹选择器，将使用应用的 Music 目录");
+            addLocal("local","本地音乐");
         }
-        lib=new Library("local","","",local);load("",null);
+    }
+    void addLocal(String address,String label){
+        libraries.newNamed(new Catalog.Entry(null,label,address,"","","",""));
     }
     protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request==71&&result==RESULT_OK&&data!=null&&data.getData()!=null){
             try{
-                getContentResolver().takePersistableUriPermission(data.getData(),Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                lib=new Library(data.getData().toString(),"","",local);load("",null);
-            }catch(SecurityException ex){message("无法读取此文件夹，请重新选择");}
+                android.net.Uri uri=data.getData();
+                String id=android.provider.DocumentsContract.getTreeDocumentId(uri);
+                String label=id.substring(Math.max(id.lastIndexOf('/'),id.lastIndexOf(':'))+1);
+                addLocal(uri.toString(),label.isEmpty()?"本地音乐":label);
+            }catch(SecurityException|IllegalArgumentException ex){message("无法读取此文件夹，请重新选择");}
         }
     }
-    void load(String path,String select){
-        int seq=++epoch;Library origin=lib;origin.resolver=getContentResolver();loading=true;expand(false);
-        boolean shares=origin.shares(path);
-        folder.setText(shares?"共享目录":path.isEmpty()?(origin.local()?"本地音乐":origin.address):path.substring(0,path.length()-1));
+    boolean queued(Catalog.Entry item){return item!=null&&item.id.equals(queueId);}
+    void showLibraryName(){
+        Catalog.Entry selected=catalog.active;
+        if(selected==null)return;
+        stamp.setText(selected.shortcut()?catalog.owner(selected).name+" / "+selected.name:selected.name);
+        if(lib!=null&&atRoot()&&!lib.shares(dir))folder.setText(selected.name);
+    }
+    boolean atRoot(){return catalog.active==null||dir.equals(catalog.active.root);}
+    void clearQueue(){
+        if(song!=null)song.cancel();
+        song=null;queue.clear();queueLib=null;queueId=null;playingFile="";playingDir="";art=null;
+        audio.abandonAudioFocusRequest(focus);getWindow().clearFlags(128);
+        status.setText("等待选曲");title.setText("选择一首音乐");play.setText("播放");
+        source.setText("");format.setText("");clock.setText("00:00 / 00:00");bar.setProgress(0);
+        sleeve.cover(null);syncPlayer();repaint();
+    }
+    void clearBrowser(){
+        epoch++;loading=false;lib=null;dir="";current=null;entries.clear();rows.notifyDataSetChanged();
+        expand(false);stamp.setText("音乐库");folder.setText("我的音乐库");amount.setText("选择或添加一个音乐库");
+        setting.requestFocus();
+    }
+    void activate(Catalog.Entry item){
+        catalog.select(item);
+        try{
+            lib=queued(item)?queueLib:new Library(item.address,item.user,Library.crypt(item.cipher,false),local);
+        }catch(Exception e){
+            clearBrowser();message("密码无法解密，请在管理中重新输入");return;
+        }
+        dir=item.dir;
+        load(dir,null);
+    }
+    void load(String requested,String select){
+        if(lib==null||catalog.active==null){connect();return;}
+        Catalog.Entry selected=catalog.active;
+        String path=requested.isEmpty()?selected.root:requested;
+        if(!path.startsWith(selected.root))return;
+        int seq=++epoch;Library origin=lib;origin.resolver=getContentResolver();loading=true;current=null;expand(false);
+        dir=path;
+        boolean shares=origin.shares(path),root=path.equals(selected.root);
+        folder.setText(shares?"共享目录":root?selected.name:path.substring(selected.root.length(),path.length()-1));
         amount.setText(shares?"正在获取共享列表…":"正在读取文件夹…");
-        stamp.setText(origin.local()?"本地音乐":"SMB    /    "+Library.server(origin.address));
+        showLibraryName();
         entries.clear();rows.notifyDataSetChanged();
-        browser.execute(()->{
+        Runnable task=()->{
             try{
                 Library.Folder files=origin.list(path);
                 runOnUiThread(()->{
                     if(seq!=epoch||isDestroyed())return;
-                    loading=false;dir=path;current=files;entries.addAll(files.items);
+                    loading=false;current=files;entries.addAll(files.items);
                     long tracks=entries.stream().filter(Library::audio).count();
                     if(shares)amount.setText(entries.isEmpty()?"没有可见的共享，请直接填 主机/共享名":entries.size()+" 个共享    /    请选择一个目录");
                     else amount.setText(entries.size()==0?(origin.local()&&!origin.tree()?"请放入 Android/data/"+getPackageName()+"/files/Music":"此目录没有可播放的音乐"):
                         (entries.size()-tracks)+" 个文件夹    /    "+tracks+" 首音乐");
-                    if(!dir.isEmpty())entries.add(0,"../");
+                    if(!root)entries.add(0,"../");
                     rows.notifyDataSetChanged();
                     if(!entries.isEmpty()){
-                        list.requestFocus();list.setSelection(select==null&&!dir.isEmpty()&&entries.size()>1?1:Math.max(0,entries.indexOf(select)));list.post(this::repaint);
+                        list.requestFocus();list.setSelection(select==null&&!root&&entries.size()>1?1:Math.max(0,entries.indexOf(select)));list.post(this::repaint);
                     }else setting.requestFocus();
-                    try{origin.save(prefs);prefs.edit().putString("dir",path).apply();}catch(Exception ex){message("无法记住连接信息");}
+                    catalog.remember(path);
                     if(resumed&&hasWindowFocus())updates.check(false);
                 });
             }catch(Exception|LinkageError e){
                 runOnUiThread(()->{
                     if(seq!=epoch||isDestroyed())return;
-                    loading=false;dir=path;
+                    loading=false;
                     String why=e.getMessage()==null?"请检查共享路径与账号":e.getMessage();
                     if(e instanceof jcifs.smb.SmbAuthException)why="请检查账号、密码或共享权限";
                     else if(shares)why="无法列出共享，请检查连接或填 主机/共享名";
                     amount.setText("连接失败 · "+why);setting.requestFocus();
-                    if(!dir.isEmpty()){entries.add("../");rows.notifyDataSetChanged();}
+                    if(!root){entries.add("../");rows.notifyDataSetChanged();}
                 });
             }
-        });
+        };
+        (origin.local()?localBrowser:browser).execute(task);
     }
     void up(){
         String path=dir.substring(0,dir.length()-1);int slash=path.lastIndexOf('/')+1;
@@ -279,7 +312,7 @@ public class Main extends Activity {
     }
     public void onBackPressed(){
         if(PHONE&&playerPanel.getVisibility()==View.VISIBLE){expand(false);return;}
-        if(!dir.isEmpty()){up();return;}
+        if(!atRoot()&&lib!=null){up();return;}
         if(SystemClock.elapsedRealtime()-lastBack<2200){finish();return;}
         lastBack=SystemClock.elapsedRealtime();message("再按一次返回退出");
     }
@@ -290,7 +323,7 @@ public class Main extends Activity {
         else{
             if(item.equals(playingFile)&&lib==queueLib&&dir.equals(playingDir)&&song!=null){toggle();return;}
             queue.clear();for(String s:entries)if(Library.audio(s))queue.add(s);
-            playingDir=dir;queueLib=lib;art=current.art;start(queue.indexOf(item));expand(true);
+            playingDir=dir;queueLib=lib;queueId=catalog.active.id;art=current.art;start(queue.indexOf(item));expand(true);
         }
     }
     void showQueue(){
@@ -386,7 +419,7 @@ public class Main extends Activity {
     }
     protected void onStop(){super.onStop();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){
-        epoch++;if(song!=null)song.cancel();song=null;MusicService.refresh(this);timer.removeCallbacksAndMessages(null);browser.shutdownNow();player.shutdown();
+        epoch++;if(song!=null)song.cancel();song=null;MusicService.refresh(this);timer.removeCallbacksAndMessages(null);browser.shutdownNow();localBrowser.shutdownNow();player.shutdown();
         audio.abandonAudioFocusRequest(focus);super.onDestroy();
     }
 }

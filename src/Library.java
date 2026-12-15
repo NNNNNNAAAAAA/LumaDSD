@@ -1,6 +1,5 @@
 package net.lumadsd.tv;
 
-import android.content.SharedPreferences;
 import android.security.keystore.*;
 import android.util.Base64;
 import java.security.KeyStore;
@@ -25,7 +24,6 @@ import android.provider.DocumentsContract.Document;
 import java.util.concurrent.ConcurrentHashMap;
 
 final class Library {
-    static final String DEFAULT="";
     final String address,login;
     private final String pass;
     private CIFSContext ctx;
@@ -91,9 +89,6 @@ final class Library {
         String[] parts=s.split("\\.");
         c.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,Base64.decode(parts[0],2)));
         return new String(c.doFinal(Base64.decode(parts[1],2)),StandardCharsets.UTF_8);
-    }
-    void save(SharedPreferences prefs)throws Exception {
-        prefs.edit().putString("address",address).putString("user",login).putString("secret",crypt(pass,true)).apply();
     }
     ContentResolver resolver;
     private final Map<String,String> ids=new ConcurrentHashMap<>();

@@ -12,9 +12,13 @@ import java.util.concurrent.*;
 final class Thumbnails {
     final Main m;
     private final File cache;
-    private final LruCache<String,Bitmap> images=new LruCache<>(96);
+    private final LruCache<String,Bitmap> images;
     private final ExecutorService reads=Executors.newSingleThreadExecutor();
-    Thumbnails(Main main){m=main;cache=new File(m.getCacheDir(),"thumbnails");}
+    Thumbnails(Main main){
+        m=main;cache=new File(m.getCacheDir(),"thumbnails");
+        images=new LruCache<>(main.lowRam?24:96);
+    }
+    void trim(){images.evictAll();}
     void close(){reads.shutdownNow();images.evictAll();}
     private File path(Song s,boolean folder){
         String key=s.id+"|"+(folder?s.dir()+s.art:s.path);

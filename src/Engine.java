@@ -29,7 +29,7 @@ final class Engine implements Runnable {
     private volatile boolean transferred;
     private boolean boundary,shortFile;
     private volatile long base;
-    private long written;
+    private volatile long written;
     private int stride;
     int pcmBits;
     private AudioDeviceInfo preferred;
@@ -39,11 +39,14 @@ final class Engine implements Runnable {
     volatile int rate;
     String embedded="",input="",output="",transition="";
     private String error;
+    private long startPosition;
+    private boolean restart;
     Engine(Main m,Library lib,Song s){
         ui=m;library=lib;item=s;path=s.path;route=m.route;
     }
     void begin(Engine prior,long resume){
         previous=prior;
+        startPosition=resume;
         if(resume>0||item.from>0)request.set(item.from+resume);
         gate.countDown();
     }
@@ -112,7 +115,13 @@ final class Engine implements Runnable {
                 if(header.getInt(0)==0x44534420)shortFile=Long.reverseBytes(header.getLong(12))>src.size;
             }
             return Math.max(0,count);
-        }catch(Exception e){error="读取中断，请检查网络和文件";return -1;}
+        }catch(ReadAhead.Permanent e){
+            restart=true;error=e.getMessage();return -1;
+        }catch(Exception e){
+            error=library.local()?"本地读取失败，请检查文件或目录授权":
+                ahead==null?"无法读取 SMB 音轨，请检查连接":"SMB 读取中断，自动重连未成功";
+            return -1;
+        }
     }
     static String channels(int n){return n==6?"5.1":n==8?"7.1":n==2?"2.0":n==1?"单声道":n+" 声道";}
     static String khz(int hz){return (hz%1000==0?""+hz/1000:Float.toString(hz/1000f))+" kHz";}
@@ -137,8 +146,10 @@ final class Engine implements Runnable {
         if(!library.local()){
             // Use full-file duration for CUE sheets. Probing and local files never start a producer.
             prime=previous==null;
+            Runtime heap=Runtime.getRuntime();
+            long budget=ReadAhead.budget(heap.maxMemory(),heap.totalMemory()-heap.freeMemory(),ui.lowRam);
             ahead=new ReadAhead(src,src.size,ms,dsd,ui.prefs.getInt("prefetch",1),
-                    Runtime.getRuntime().maxMemory(),request.get()>=0?-1:nextByte);
+                    budget,request.get()>=0?-1:nextByte);
             if(cancelled){ahead.close();return 0;}
         }
         String format=dsd?("DSD"+Math.round(hz*8/44100.0)+(codec.equals("dst")?" · DST":"")):
@@ -218,6 +229,18 @@ final class Engine implements Runnable {
         AudioDeviceInfo d=track.getRoutedDevice();
         return d!=null&&preferred!=null&&d.getId()==preferred.getId()&&Route.confirmed(ui.audio,d,track.getFormat());
     }
+    void trim(){
+        ReadAhead a=ahead;
+        if(a!=null)a.trim();
+    }
+    boolean reconnecting(){
+        ReadAhead a=ahead;
+        return a!=null&&a.reconnecting();
+    }
+    long checkpoint(){
+        if(restart)return 0;
+        return written==0&&offset==0?startPosition:position();
+    }
     long bufferedMs(){
         ReadAhead a=ahead;
         return a==null?0:a.bufferedMs();
@@ -292,18 +315,27 @@ final class Engine implements Runnable {
     public void run(){
         if(cancelled){releasePrior(false);return;}
         try{
-            src=library.new Input(path);
+            src=library.new Input(path,true);
             String result=stream(src.size,false);
-            if(error==null&&!boundary)error=shortFile?"文件可能已截断，请核对原文件":result;
+            if(error==null&&!boundary){
+                if(shortFile)error="文件可能已截断，请核对原文件";
+                else if(result!=null)error="解码失败，请检查文件完整性与格式";
+            }
             if(error==null&&written==0)error="没有可解码的音频";
-        }catch(Exception|LinkageError e){error="无法打开音轨，请检查文件或连接";}
+        }catch(jcifs.smb.SmbAuthException e){error="共享访问被拒绝，请检查权限";}
+        catch(Exception|LinkageError e){
+            error=library.local()?"无法打开音轨，请检查文件与目录授权":"打开 SMB 音轨失败，请检查共享和连接";
+        }
         finally{
             // The producer closes the handle after any in-flight read. Never block the UI on SMB.
             if(ahead!=null)ahead.close();
             else if(src!=null)try{src.close();}catch(Exception ignored){}
         }
+        if(!waitTurn()){releasePrior(false);release();return;}
+        long retryAt=error==null?0:checkpoint();
+        String report=error==null?null:(library.local()?"本地":"SMB")+"  ·  "+error+
+                "\n断点    "+ui.time(retryAt)+(ahead==null?"":"\n"+ahead.stats());
         try{
-            if(!waitTurn())return;
             if(error==null){
                 CountDownLatch done=new CountDownLatch(1);
                 ui.runOnUiThread(()->{
@@ -318,6 +350,6 @@ final class Engine implements Runnable {
             releasePrior(true);
             if(!transferred)release();
         }
-        if(!cancelled&&!transferred)ui.post(this,()->ui.finished(error));
+        if(!cancelled&&!transferred)ui.post(this,()->ui.finished(error,retryAt,report));
     }
 }

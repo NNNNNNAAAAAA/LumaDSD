@@ -28,6 +28,7 @@ final class SettingsPage extends MenuPage {
                 m.message("下首生效，实际时长受码率和可用内存限制");
             }));
         link(playback,"定时暂停",this::remaining,m.shelf::timer);
+        link(playback,"最近播放故障",()->m.prefs.contains("lastFailure")?"查看记录":"暂无",this::failure);
 
         LinearLayout lyrics=group(right,"歌词");
         lyricsStart=link(lyrics,"字体大小",()->SIZES[size()],()->choose("字体大小",SIZES,size(),i->{
@@ -67,6 +68,15 @@ final class SettingsPage extends MenuPage {
         new AlertDialog.Builder(m).setTitle(label).setSingleChoiceItems(values,selected,(d,i)->{
             apply.accept(i);d.dismiss();
         }).setNegativeButton("取消",null).show();
+    }
+    private void failure(){
+        String report=m.prefs.getString("lastFailure",null);
+        if(report==null){m.message("暂无播放故障记录");return;}
+        String when=java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(m.prefs.getLong("failureTime",0)));
+        new AlertDialog.Builder(m).setTitle("最近播放故障")
+            .setMessage(when+"\n\n"+report+"\n\n仅在本机保留最近一次，不记录曲名、路径和账号。")
+            .setNeutralButton("清除记录",(d,i)->m.prefs.edit().remove("lastFailure").remove("failureTime").apply())
+            .setPositiveButton("完成",null).show();
     }
     private String remaining(){
         long left=m.shelf.deadline-SystemClock.uptimeMillis();

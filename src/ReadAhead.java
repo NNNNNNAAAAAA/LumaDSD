@@ -8,7 +8,12 @@ import java.util.concurrent.TimeUnit;
 final class ReadAhead implements Closeable {
     interface Source extends Closeable {
         int read(byte[] dst,long position,int length) throws IOException;
+        void reopen() throws IOException;
     }
+    static final class Permanent extends IOException {
+        Permanent(String reason){super(reason);}
+    }
+    private static final int[] DELAYS={250,1000,2500,3000,3500,4000,4000,4000,4000};
     static final int BLOCK=256*1024;
     static final int MIB=1024*1024;
     private static final class Block {
@@ -18,14 +23,15 @@ final class ReadAhead implements Closeable {
     private final Source source;
     private final long size;
     private final ArrayDeque<Block> queue=new ArrayDeque<>(),spare=new ArrayDeque<>();
-    final int capacity;
+    private int capacity;
     final long bytesPerSecond;
     private long position=-1,generation;
     private int buffered;
     private boolean closed;
     private IOException error;
     private long since,lastMs,peakMs,waitingSince,waitNanos;
-    private int retries;
+    private int retries,recoveries;
+    private boolean reconnecting;
 
     static int limit(long bps,boolean dsd,int mode,long heap){
         int seconds=mode==0?10:mode==2?60:30;
@@ -33,6 +39,37 @@ final class ReadAhead implements Closeable {
         long ceiling=Math.min(mode==0?8L*MIB:48L*MIB,heap/5);
         long target=Math.min(ceiling,Math.max(2L*BLOCK,bps*seconds));
         return Math.max(2,(int)Math.min(ceiling/BLOCK,(target+BLOCK-1)/BLOCK))*BLOCK;
+    }
+    // Keep at least two blocks and leave room for decoding, artwork and UI allocations.
+    static long budget(long max,long used,boolean lowRam){
+        long headroom=Math.max(0,max-used);
+        return Math.min(lowRam?40L*MIB:max,headroom);
+    }
+    synchronized void trim(){
+        capacity=Math.min(capacity,2*MIB);
+        spare.clear();
+        if(queue.size()>capacity/BLOCK){
+            generation++;
+            while(queue.size()>capacity/BLOCK){
+                Block tail=queue.removeLast();
+                buffered-=tail.end-tail.start;
+            }
+        }
+        notifyAll();
+    }
+    private synchronized boolean retry(long epoch,int attempt)throws InterruptedException{
+        // A server restart can outlast the first retries. Use queued audio for extra attempts.
+        if(attempt>3&&(buffered==0||System.nanoTime()-since>=TimeUnit.SECONDS.toNanos(30)))return false;
+        int delay=DELAYS[attempt-1];
+        if(attempt>3&&bytesPerSecond>0)delay=(int)Math.min(delay,Math.max(250,bufferedMs()/2));
+        reconnecting=true;
+        long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(delay);
+        while(!closed&&epoch==generation){
+            long left=end-System.nanoTime();
+            if(left<=0){retries++;return true;}
+            TimeUnit.NANOSECONDS.timedWait(this,left);
+        }
+        return false;
     }
     ReadAhead(Source source,long size,long durationMs,boolean dsd,int mode,long heap,long first){
         this.source=source;
@@ -60,24 +97,28 @@ final class ReadAhead implements Closeable {
                 int want=(int)Math.min(BLOCK,size-at);
                 IOException failure=null;
                 int count=0;
-                for(int attempt=0;attempt<2;attempt++){
+                for(int attempt=0;attempt<=DELAYS.length;attempt++){
                     try{
+                        if(attempt>0){
+                            if(!retry(epoch,attempt))break;
+                            source.reopen();
+                            synchronized(this){if(closed||epoch!=generation)break;}
+                        }
                         count=source.read(block.bytes,at,want);
                         if(count<=0||count>want)throw new EOFException("Incomplete SMB read");
                         failure=null;break;
                     }catch(IOException ex){
                         failure=ex;
-                        if(attempt==0)synchronized(this){
-                            if(closed||epoch!=generation)break;
-                            retries++;
-                        }
+                        if(ex instanceof Permanent)break;
                     }
                 }
                 synchronized(this){
                     lastMs=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-since);
                     peakMs=Math.max(peakMs,lastMs);since=0;
+                    if(reconnecting&&failure==null)recoveries++;
+                    reconnecting=false;
                     if(closed)return;
-                    if(epoch!=generation){spare.addLast(block);continue;}
+                    if(epoch!=generation||queue.size()>=capacity/BLOCK)continue;
                     if(failure!=null){error=failure;spare.addLast(block);}
                     else{
                         block.start=0;block.end=count;
@@ -142,15 +183,18 @@ final class ReadAhead implements Closeable {
     synchronized int available(){return buffered;}
     synchronized long bufferedMs(){return bytesPerSecond==0?0:buffered*1000L/bytesPerSecond;}
     synchronized int retryCount(){return retries;}
+    synchronized int recoveryCount(){return recoveries;}
+    synchronized boolean reconnecting(){return reconnecting&&!closed;}
+    synchronized int maxBytes(){return capacity;}
     synchronized long waitedMs(){
         return TimeUnit.NANOSECONDS.toMillis(waitNanos+(waitingSince==0?0:System.nanoTime()-waitingSince));
     }
     synchronized String stats(){
         long current=since==0?lastMs:TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-since);
-        return String.format(java.util.Locale.ROOT,"SMB 预读    %.1f / %.1f MiB%s\n%s %d ms    峰值 %d ms    重试 %d\n解码等数据累计    %d ms",
+        return String.format(java.util.Locale.ROOT,"SMB 预读    %.1f / %.1f MiB%s\n%s %d ms    峰值 %d ms\n解码等数据累计    %d ms    重连 %d / %d",
                 buffered/(double)MIB,capacity/(double)MIB,
                 bytesPerSecond>0?"  ·  约 "+bufferedMs()/1000+" 秒":"",
-                since==0?"上次读取":"正在读取",current,Math.max(current,peakMs),retries,waitedMs());
+                reconnecting()?"正在重连":since==0?"上次读取":"正在读取",current,Math.max(current,peakMs),waitedMs(),recoveries,retries);
     }
     public synchronized void close(){
         closed=true;queue.clear();spare.clear();buffered=0;notifyAll();

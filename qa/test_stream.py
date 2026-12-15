@@ -15,7 +15,12 @@ class StreamTest {
     static final byte[] data=new byte[29*B+321];
     static class Remote implements ReadAhead.Source {
         final CountDownLatch blocked=new CountDownLatch(1),resume=new CountDownLatch(1),done=new CountDownLatch(1);
-        int stall=-1,failures,closes,reads,chunk=B;
+        int stall=-1,failures,closes,reads,chunk=B,reopens;
+        boolean replaced;
+        public void reopen()throws IOException{
+            reopens++;
+            if(replaced)throw new ReadAhead.Permanent("changed");
+        }
         public int read(byte[] dst,long at,int n)throws IOException{
             if(reads++==stall){
                 blocked.countDown();
@@ -93,16 +98,62 @@ class StreamTest {
                 int start=rng.nextInt(data.length);
                 exact(a,start,Math.min(data.length-start,1+rng.nextInt(B*2)));
             }
-            assert a.retryCount()==1;
+            assert a.retryCount()==1&&a.recoveryCount()==1&&r.reopens==1;
         }
         r.check();
-        r=new Remote();r.failures=2;
+        r=new Remote();r.failures=4;
         try(ReadAhead a=r.open(0)){
             try{exact(a,0,1);throw new AssertionError();}catch(IOException expected){}
-            assert a.retryCount()==1;
+            assert a.retryCount()==3&&a.recoveryCount()==0&&r.reopens==3;
             exact(a,100,33);
         }
         r.check();
+        r=new Remote();r.stall=3;
+        try(ReadAhead a=r.open(0)){
+            assert r.blocked.await(2,TimeUnit.SECONDS);
+            r.failures=4;r.resume.countDown();
+            for(int i=0;i<1200&&a.recoveryCount()==0;i++)Thread.sleep(10);
+            assert a.recoveryCount()==1&&a.retryCount()==4;
+            exact(a,0,B*4);
+        }
+        r.check();
+        r=new Remote();r.failures=1;r.replaced=true;
+        try(ReadAhead a=r.open(0)){
+            try{exact(a,0,1);throw new AssertionError();}catch(ReadAhead.Permanent expected){}
+            assert a.retryCount()==1&&a.recoveryCount()==0&&r.reads==1;
+        }
+        r.check();
+        r=new Remote();r.failures=4;
+        ReadAhead cancel=r.open(0);
+        for(int i=0;i<100&&!cancel.reconnecting();i++)Thread.sleep(2);
+        assert cancel.reconnecting();
+        cancel.close();r.check();assert r.reopens==0;
+        assert ReadAhead.budget(256L<<20,40L<<20,true)==40L<<20;
+        assert ReadAhead.budget(128L<<20,108L<<20,false)==20L<<20;
+        r=new Remote();r.stall=12;
+        try(ReadAhead a=r.open(0)){
+            assert r.blocked.await(2,TimeUnit.SECONDS);
+            assert a.available()==12*B;
+            exact(a,0,39);
+            a.trim();
+            assert a.available()==8*B-39&&a.maxBytes()==8*B;
+            r.resume.countDown();
+            exact(a,39,data.length-39);
+        }
+        r.check();
+        long total=0;
+        for(int i=0;i<120;i++){
+            r=new Remote();
+            try(ReadAhead a=r.open(0)){
+                if(i%2==0)a.trim();
+                for(int j=0;j<20;j++){
+                    int at=(i*4567+j*375113)%(data.length-B);
+                    exact(a,at,B);total+=B;
+                }
+            }
+            r.check();
+        }
+        System.out.println("PASS: reconnect limits, replacement, cancellation, trim, 120 tracks / 2400 seeks / "+(total>>20)+" MiB");
         for(String text:new String[]{"美しき音楽","月光之曲","静かな森"}){
             for(String enc:new String[]{"GB18030","UTF-8"}){
                 String broken=new String(text.getBytes(enc),StandardCharsets.ISO_8859_1);
@@ -120,4 +171,4 @@ with TemporaryDirectory() as tmp:
     source.write_text(test, encoding='utf-8')
     subprocess.run(['javac','-encoding','UTF-8','-d',tmp,source,root/'src/ReadAhead.java',
                     root/'src/TagText.java'], check=True)
-    subprocess.run(['java','-ea','-cp',tmp,'net.lumadsd.tv.StreamTest'], check=True, timeout=25)
+    subprocess.run(['java','-Xmx48m','-ea','-cp',tmp,'net.lumadsd.tv.StreamTest'], check=True, timeout=90)

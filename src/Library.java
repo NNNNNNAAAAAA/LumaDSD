@@ -206,8 +206,12 @@ final class Library {
         private FileInputStream document;
         private SmbRandomAccessFile remote;
         private SmbFile file;
+        private final String path;
+        private long modified;
         final long size;
-        Input(String path)throws Exception{
+        Input(String path)throws Exception{this(path,false);}
+        Input(String path,boolean playback)throws Exception{
+            this.path=path;
             if(tree()){
                 Uri uri=DocumentsContract.buildDocumentUriUsingTree(Uri.parse(address),documentId(path));
                 ParcelFileDescriptor p=resolver.openFileDescriptor(uri,"r");
@@ -219,18 +223,38 @@ final class Library {
                 disk=new RandomAccessFile(new File(sandbox,path),"r");size=disk.length();
             }else{
                 file=smb(path);
-                try{remote=new SmbRandomAccessFile(file,"r");size=remote.length();}
+                try{
+                    remote=new SmbRandomAccessFile(file,"r");size=remote.length();
+                    if(playback)try{modified=file.lastModified();}catch(IOException ignored){}
+                }
                 catch(Exception e){close();throw e;}
             }
         }
         public int read(byte[] b,long at,int n)throws IOException{
             if(document!=null){document.getChannel().position(at);return document.read(b,0,n);}
             if(disk!=null){disk.seek(at);return disk.read(b,0,n);}
-            remote.seek(at);return remote.read(b,0,n);
+            if(remote==null)throw new IOException("SMB handle unavailable");
+            try{remote.seek(at);return remote.read(b,0,n);}
+            catch(SmbAuthException e){throw new ReadAhead.Permanent("共享访问被拒绝，请检查权限");}
+        }
+        public void reopen()throws IOException{
+            if(local())throw new IOException("Not a network source");
+            try{close();}catch(IOException ignored){}
+            try{
+                file=smb(path);
+                remote=new SmbRandomAccessFile(file,"r");
+                if(remote.length()!=size||(modified>0&&file.lastModified()!=modified))
+                    throw new ReadAhead.Permanent("共享文件已更改，请重新选曲");
+            }catch(Exception e){
+                try{close();}catch(IOException ignored){}
+                if(e instanceof ReadAhead.Permanent)throw (ReadAhead.Permanent)e;
+                if(e instanceof SmbAuthException)throw new ReadAhead.Permanent("共享访问被拒绝，请检查权限");
+                throw new IOException("SMB reconnect failed",e);
+            }
         }
         public void close()throws IOException{
             try{if(document!=null)document.close();if(disk!=null)disk.close();if(remote!=null)remote.close();}
-            finally{if(file!=null)file.close();}
+            finally{remote=null;if(file!=null)file.close();file=null;}
         }
     }
     String text(String path)throws Exception{

@@ -18,7 +18,7 @@ public class Main extends Activity {
     static final AudioAttributes ATTR=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
     static final int PAPER=0xfff8f6ee,MUTED=0xffacb9c3,PEACH=0xffffb589,INK=0xff111a23,MINT=0xff94d7c6;
     static final boolean PHONE=Variant.PHONE;
-    boolean resumed;
+    boolean resumed,lowRam;
     Updates updates;
     SettingsPage settingsPage;
     LinearLayout libraryPanel,filesPanel,playerPanel,mini,background;
@@ -78,6 +78,7 @@ public class Main extends Activity {
     }
     protected void onCreate(Bundle b){
         super.onCreate(b);
+        lowRam=getSystemService(ActivityManager.class).isLowRamDevice()||Runtime.getRuntime().maxMemory()<=96L*ReadAhead.MIB;
         updates=new Updates(this);
         scale=PHONE?Math.min(getResources().getDisplayMetrics().widthPixels/382f,getResources().getDisplayMetrics().heightPixels/615f):Math.min(getResources().getDisplayMetrics().widthPixels/960f,getResources().getDisplayMetrics().heightPixels/540f);
         prefs=getSharedPreferences("library",MODE_PRIVATE);local=new File(getExternalFilesDir(null),"Music");
@@ -254,7 +255,7 @@ public class Main extends Activity {
     final Runnable tick=new Runnable(){public void run(){
         if(resumed&&song!=null){
             long at=song.position(),len=song.duration;
-            clock.setText(time(at)+" / "+time(len));
+            clock.setText(song.reconnecting()?"重连中 · "+time(at):time(at)+" / "+time(len));
             if(len>0&&!bar.isPressed())bar.setProgress((int)Math.min(1000,at*1000/len));
             if(len>0)bar.setSecondaryProgress((int)Math.min(1000,(at+song.bufferedMs())*1000/len));
         }
@@ -487,8 +488,13 @@ public class Main extends Activity {
             if(origin!=null){warm=new Engine(this,origin,next);player.execute(warm);}
         }
     }
-    void finished(String error){
-        cancelWarm();if(error==null)prefs.edit().putLong("resume",0).apply();song=null;
+    void finished(String error,long retryAt,String report){
+        cancelWarm();
+        resumeMs=retryAt;
+        SharedPreferences.Editor save=prefs.edit().putLong("resume",retryAt);
+        if(report!=null)save.putString("last",song.item.key()).putString("lastFailure",report)
+            .putLong("failureTime",System.currentTimeMillis());
+        save.apply();song=null;
         bar.setSecondaryProgress(0);
         if(error==null){
             if(repeat==2){start(index);return;}
@@ -496,8 +502,13 @@ public class Main extends Activity {
             if(index+1<queue.size()||repeat!=0){step(1);return;}
         }
         audio.abandonAudioFocusRequest(focus);getWindow().clearFlags(128);
-        status.setText(error==null?"播放结束":"播放失败");play.setText("播放");syncPlayer();
-        if(error!=null){source.setText(error);format.setText("确认键重试或选择下一首");message(error);}
+        status.setText(error==null?"播放结束":"播放失败  ·  "+time(retryAt));
+        play.setText(error==null?"播放":"重试");syncPlayer();
+        if(error!=null){
+            source.setText(error);format.setText(retryAt>0?"点重试，从断点继续播放":"点重试或选择其他曲目");
+            if(!PHONE&&resumed&&!shelf.browsing())play.requestFocus();
+            message(error);
+        }
     }
     void repaint(){
         for(int i=0;i<list.getChildCount();i++)paintRow((LinearLayout)list.getChildAt(i),list.getFirstVisiblePosition()+i);
@@ -541,6 +552,15 @@ public class Main extends Activity {
                 if(song!=null)song.seek(song.position()+(key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD?15000:-15000));return true;
         }
         return super.onKeyDown(key,e);
+    }
+    public void onTrimMemory(int level){
+        super.onTrimMemory(level);
+        if(level>=TRIM_MEMORY_RUNNING_LOW&&level!=TRIM_MEMORY_UI_HIDDEN)reduceMemory();
+    }
+    public void onLowMemory(){super.onLowMemory();reduceMemory();}
+    private void reduceMemory(){
+        if(song!=null)song.trim();
+        if(shelf!=null)shelf.thumbs.trim();
     }
     protected void onStop(){super.onStop();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){

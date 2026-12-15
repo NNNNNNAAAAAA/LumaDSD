@@ -76,7 +76,7 @@ final class Shelf {
     }
     void remember(){
         if(m.song==null)return;
-        long pos=m.song.position();
+        long pos=m.song.checkpoint();
         m.prefs.edit().putString("last",m.song.item.key()).putLong("resume",pos).apply();
     }
     void select(String title,String[] names,IntConsumer action){

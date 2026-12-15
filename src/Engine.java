@@ -16,6 +16,10 @@ final class Engine implements Runnable {
     final String path;
     final int route;
     private Library.Input src;
+    private volatile ReadAhead ahead;
+    private long nextByte;
+    private boolean prime;
+    private int initialUnderruns;
     private byte[] picture;
     volatile AudioTrack track;
     volatile boolean cancelled,paused;
@@ -43,7 +47,11 @@ final class Engine implements Runnable {
         if(resume>0||item.from>0)request.set(item.from+resume);
         gate.countDown();
     }
-    void cancel(){cancelled=true;gate.countDown();}
+    void cancel(){
+        cancelled=true;gate.countDown();
+        ReadAhead a=ahead;
+        if(a!=null)a.close();
+    }
     boolean waitTurn(){
         try{gate.await();}catch(InterruptedException ex){cancelled=true;}
         return !cancelled;
@@ -63,6 +71,7 @@ final class Engine implements Runnable {
         if(key==4){embedded=value;return;}
         if(key==3)item.genre=value;
         else if(!item.cue){
+            if(item.format().equals("MP3"))value=TagText.repair(value,item.path);
             if(key==0)item.title=value;
             if(key==1)item.artist=value;
             if(key==2)item.album=value;
@@ -94,7 +103,9 @@ final class Engine implements Runnable {
     int read(byte[] b,long at,int n){
         if(cancelled)return -1;
         try{
-            int count=src.read(b,at,n);
+            ReadAhead a=ahead;
+            int count=a==null?src.read(b,at,n):a.read(b,at,n);
+            if(count>0)nextByte=at+count;
             if(at==0&&count>=20){
                 ByteBuffer header=ByteBuffer.wrap(b);
                 if(header.getInt(0)==0x46524d38)shortFile=header.getLong(4)>src.size-12;
@@ -123,6 +134,13 @@ final class Engine implements Runnable {
         if(ms>0&&item.from>=ms){error="分轨时间超出文件";return 0;}
         if(duration>0&&request.get()>=duration+item.from)request.set(item.from);
         boolean dsd=codec.startsWith("dsd")||codec.equals("dst");
+        if(!library.local()){
+            // Use full-file duration for CUE sheets. Probing and local files never start a producer.
+            prime=previous==null;
+            ahead=new ReadAhead(src,src.size,ms,dsd,ui.prefs.getInt("prefetch",1),
+                    Runtime.getRuntime().maxMemory(),request.get()>=0?-1:nextByte);
+            if(cancelled){ahead.close();return 0;}
+        }
         String format=dsd?("DSD"+Math.round(hz*8/44100.0)+(codec.equals("dst")?" · DST":"")):
                 codec.toUpperCase(Locale.ROOT).replaceFirst("PCM_.*","PCM")+"  "+khz(hz)+(bits>0?" / "+bits+" bit":"");
         input=format+"  ·  "+channels(ch)+(shortFile?"  ·  文件不完整":"");
@@ -187,6 +205,7 @@ final class Engine implements Runnable {
                     }
                     if(raw)dop=new Dop(ch);
                     rate=track.getSampleRate();
+                    initialUnderruns=track.getUnderrunCount();
                     output=(raw?"DoP  ":"PCM  ")+khz(rate)+(fp?" / Float":" / "+pcmBits+" bit")+"  ·  "+channels(ch);
                     ui.post(this,()->ui.playing(input,output,image));
                     return raw?Integer.MAX_VALUE:pcmBits==16?-rate:rate;
@@ -199,12 +218,19 @@ final class Engine implements Runnable {
         AudioDeviceInfo d=track.getRoutedDevice();
         return d!=null&&preferred!=null&&d.getId()==preferred.getId()&&Route.confirmed(ui.audio,d,track.getFormat());
     }
+    long bufferedMs(){
+        ReadAhead a=ahead;
+        return a==null?0:a.bufferedMs();
+    }
     String details(){
         AudioTrack t=track;
+        ReadAhead a=ahead;
         String routeName="等待路由";
         try{if(t!=null)routeName=Route.device(t.getRoutedDevice());}catch(RuntimeException ignored){}
+        String stats=a==null?"":"\n"+a.stats();
+        try{if(t!=null)stats+="\n本曲输出欠载    "+Math.max(0,t.getUnderrunCount()-initialUnderruns)+" 次";}catch(RuntimeException ignored){}
         return "音源    "+input+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
-            "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+
+            "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+stats+
             (mixer?"\nUSB 混音器偏好已应用":"")+(route>=3?"\n位完美通路检查已开启":"");
     }
     private boolean ready()throws InterruptedException{
@@ -221,6 +247,10 @@ final class Engine implements Runnable {
     int write(ByteBuffer data){
         try{
             if(boundary)return 0;
+            if(prime&&ahead!=null&&request.get()<0){
+                prime=false;
+                ahead.prime(1200);
+            }
             if(item.to>0){
                 long left=Math.round((duration-offset)*rate/1000.0)*stride-written;
                 if(left<=0){boundary=true;return 0;}
@@ -261,12 +291,17 @@ final class Engine implements Runnable {
     }
     public void run(){
         if(cancelled){releasePrior(false);return;}
-        try(Library.Input input=library.new Input(path)){
-            src=input;
-            String result=stream(input.size,false);
+        try{
+            src=library.new Input(path);
+            String result=stream(src.size,false);
             if(error==null&&!boundary)error=shortFile?"文件可能已截断，请核对原文件":result;
             if(error==null&&written==0)error="没有可解码的音频";
         }catch(Exception|LinkageError e){error="无法打开音轨，请检查文件或连接";}
+        finally{
+            // The producer closes the handle after any in-flight read. Never block the UI on SMB.
+            if(ahead!=null)ahead.close();
+            else if(src!=null)try{src.close();}catch(Exception ignored){}
+        }
         try{
             if(!waitTurn())return;
             if(error==null){

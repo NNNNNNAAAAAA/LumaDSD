@@ -13,6 +13,7 @@ final class SettingsPage extends MenuPage {
     private static final String[] COLORS={"暖橙","薄荷","象牙白"};
     private static final int[] INKS={Main.PEACH,Main.MINT,Main.PAPER};
     private static final String[] SCRIPTS={"原文","简体","繁體"};
+    private static final String[] BUFFER={"省内存 · 10 秒","标准 · 30 秒","加长 · 60 秒"};
     private final View lyricsStart;
     private final int base=Main.PHONE?14:19;
 
@@ -21,6 +22,11 @@ final class SettingsPage extends MenuPage {
         LinearLayout playback=group(left,"播放与音频");
         link(playback,"输出方式",()->Route.modes[m.route],()->Route.choose(m));
         link(playback,"音频链路",()->m.song==null?"未播放":"查看详情",()->Route.menu(m));
+        link(playback,"SMB 预读",()->BUFFER[m.prefs.getInt("prefetch",1)],()->
+            choose("预读目标 · DSD 时长减半",BUFFER,m.prefs.getInt("prefetch",1),i->{
+                m.prefs.edit().putInt("prefetch",i).apply();
+                m.message("下首生效，实际时长受码率和可用内存限制");
+            }));
         link(playback,"定时暂停",this::remaining,m.shelf::timer);
 
         LinearLayout lyrics=group(right,"歌词");

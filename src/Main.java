@@ -135,6 +135,7 @@ public class Main extends Activity {
         gap(left,6);
         LinearLayout progress=line(false);add(left,progress,-1,31,0);
         bar=new SeekBar(this);bar.setMax(1000);bar.setProgressTintList(ColorStateList.valueOf(PEACH));
+        bar.setSecondaryProgressTintList(ColorStateList.valueOf(MINT));
         bar.setThumbTintList(ColorStateList.valueOf(PEACH));bar.setKeyProgressIncrement(30);
         bar.setPadding(px(9),0,px(9),0);
         bar.setOnFocusChangeListener((v,f)->bar.setBackground(bg(f?0xff344355:0,0)));
@@ -255,6 +256,7 @@ public class Main extends Activity {
             long at=song.position(),len=song.duration;
             clock.setText(time(at)+" / "+time(len));
             if(len>0&&!bar.isPressed())bar.setProgress((int)Math.min(1000,at*1000/len));
+            if(len>0)bar.setSecondaryProgress((int)Math.min(1000,(at+song.bufferedMs())*1000/len));
         }
         if(song!=null){
             if(resumed)lyrics.update(song.position());
@@ -321,7 +323,7 @@ public class Main extends Activity {
         song=null;queue.clear();queueLib=null;queueId=null;playingFile="";playingDir="";resumeMs=0;index=0;
         audio.abandonAudioFocusRequest(focus);getWindow().clearFlags(128);
         status.setText("等待选曲");title.setText("选择一首音乐");play.setText("播放");
-        source.setText("");format.setText("");clock.setText("00:00 / 00:00");bar.setProgress(0);
+        source.setText("");format.setText("");clock.setText("00:00 / 00:00");bar.setProgress(0);bar.setSecondaryProgress(0);
         sleeve.cover(null);syncPlayer();repaint();
     }
     void clearBrowser(){
@@ -466,7 +468,7 @@ public class Main extends Activity {
         index=at;queueLib=origin;queueId=selected.id;playingFile=selected.file();playingDir=selected.dir();
         title.setText(selected.title);lyrics.reset();lyricSpace(true);
         status.setText("读取音轨…");source.setText("正在解析 "+selected.format());format.setText("");
-        bar.setProgress(0);play.setText("暂停");sleeve.cover(null);
+        bar.setProgress(0);bar.setSecondaryProgress(0);play.setText("暂停");sleeve.cover(null);
         repaint();if(!PHONE)getWindow().addFlags(128);syncPlayer();if(prior==null)player.execute(song);
     }
     void post(Engine job,Runnable action){runOnUiThread(()->{if(song==job&&!isDestroyed())action.run();});}
@@ -487,6 +489,7 @@ public class Main extends Activity {
     }
     void finished(String error){
         cancelWarm();if(error==null)prefs.edit().putLong("resume",0).apply();song=null;
+        bar.setSecondaryProgress(0);
         if(error==null){
             if(repeat==2){start(index);return;}
             if(repeat==3&&queue.size()>1){start((index+1+new Random().nextInt(queue.size()-1))%queue.size());return;}

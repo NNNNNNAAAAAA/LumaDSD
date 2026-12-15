@@ -52,11 +52,22 @@ final class Route {
         }
     }
     static String[] modes={"系统自动","优先 HDMI 多声道","优先 USB DAC · PCM","USB 位完美模式 · PCM","USB DoP · 仅限兼容 DAC"};
-    static void menu(Main m){
+    private static String content(Main m){
         String details=m.song==null?"尚未播放":m.song.details();
-        new android.app.AlertDialog.Builder(m).setTitle("音频链路").setMessage(details+
-            "\n\n输出偏好    "+modes[m.route]+"\n实际功放输入请在接收端确认。切换偏好对下一次选曲生效。")
+        return details+"\n\n输出偏好    "+modes[m.route]+"\n实际功放输入请在接收端确认。切换偏好对下一次选曲生效。";
+    }
+    static void menu(Main m){
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(m).setTitle("音频链路").setMessage(content(m))
             .setPositiveButton("完成",null).setNeutralButton("选择输出",(d,i)->choose(m)).show();
+        Runnable refresh=new Runnable(){
+            public void run(){
+                if(!dialog.isShowing()||m.isDestroyed())return;
+                dialog.setMessage(content(m));
+                m.timer.postDelayed(this,750);
+            }
+        };
+        dialog.setOnDismissListener(d->m.timer.removeCallbacks(refresh));
+        m.timer.postDelayed(refresh,750);
     }
     static void choose(Main m){
         new android.app.AlertDialog.Builder(m).setTitle("输出方式").setSingleChoiceItems(modes,m.route,(dlg,i)->{

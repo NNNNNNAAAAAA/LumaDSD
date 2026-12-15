@@ -201,7 +201,7 @@ final class Library {
         return f;
     }
     static int number(String s){int n=0;for(int i=0;i<Math.min(7,s.length())&&s.charAt(i)>='0'&&s.charAt(i)<='9';i++)n=n*10+s.charAt(i)-48;return n;}
-    class Input implements Closeable {
+    class Input implements ReadAhead.Source {
         private RandomAccessFile disk;
         private FileInputStream document;
         private SmbRandomAccessFile remote;
@@ -223,7 +223,7 @@ final class Library {
                 catch(Exception e){close();throw e;}
             }
         }
-        int read(byte[] b,long at,int n)throws IOException{
+        public int read(byte[] b,long at,int n)throws IOException{
             if(document!=null){document.getChannel().position(at);return document.read(b,0,n);}
             if(disk!=null){disk.seek(at);return disk.read(b,0,n);}
             remote.seek(at);return remote.read(b,0,n);

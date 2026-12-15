@@ -1,0 +1,175 @@
+package net.lumadsd.tv;
+
+import android.content.SharedPreferences;
+import android.security.keystore.*;
+import android.util.Base64;
+import java.security.KeyStore;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.io.*;
+import jcifs.CIFSContext;
+import jcifs.context.BaseContext;
+import jcifs.config.PropertyConfiguration;
+import jcifs.smb.*;
+import android.content.ContentResolver;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import java.util.concurrent.ConcurrentHashMap;
+
+final class Library {
+    static final String DEFAULT="";
+    final String address,login;
+    private final String pass;
+    private CIFSContext ctx;
+    final File sandbox;
+    Library(String address,String user,String pass,File sandbox){
+        this.address=address.trim().replace('\\','/').replaceFirst("(?i)^smb://","").replaceAll("/+$","");
+        login=user.trim();this.pass=pass;this.sandbox=sandbox;
+    }
+    static String crypt(String s,boolean encrypt) throws Exception {
+        if(s.isEmpty())return "";
+        KeyStore store=KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        String alias="luma.smb";
+        if(!store.containsAlias(alias)){
+            KeyGenerator gen=KeyGenerator.getInstance("AES","AndroidKeyStore");
+            gen.init(new KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());
+            gen.generateKey();
+        }
+        Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+        java.security.Key key=store.getKey(alias,null);
+        if(encrypt){
+            c.init(Cipher.ENCRYPT_MODE,key);
+            return Base64.encodeToString(c.getIV(),2)+"."+Base64.encodeToString(c.doFinal(s.getBytes(StandardCharsets.UTF_8)),2);
+        }
+        String[] parts=s.split("\\.");
+        c.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,Base64.decode(parts[0],2)));
+        return new String(c.doFinal(Base64.decode(parts[1],2)),StandardCharsets.UTF_8);
+    }
+    void save(SharedPreferences prefs)throws Exception {
+        prefs.edit().putString("address",address).putString("user",login).putString("secret",crypt(pass,true)).apply();
+    }
+    ContentResolver resolver;
+    private final Map<String,String> ids=new ConcurrentHashMap<>();
+    boolean tree(){return address.startsWith("content://");}
+    boolean local(){return address.equals("local")||tree();}
+    private String documentId(String path)throws IOException{
+        if(path.isEmpty())return DocumentsContract.getTreeDocumentId(Uri.parse(address));
+        String id=ids.get(path);
+        if(id!=null)return id;
+        int slash=path.lastIndexOf('/',path.length()-2);
+        listTree(path.substring(0,slash+1),new Folder());
+        id=ids.get(path);
+        if(id==null)throw new IOException("找不到目录，请重新选择");
+        return id;
+    }
+    private void listTree(String path,Folder result)throws IOException{
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(address),documentId(path));
+        String[] fields={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE};
+        try(Cursor c=resolver.query(children,fields,null,null,null)){
+            if(c==null)throw new IOException("文件夹不可用");
+            while(c.moveToNext()){
+                String name=c.getString(1);
+                if(name==null||name.contains("/"))continue;
+                if(Document.MIME_TYPE_DIR.equals(c.getString(2)))name+="/";
+                ids.put(path+name,c.getString(0));result.add(name);
+            }
+        }
+    }
+    private synchronized CIFSContext context() throws Exception{
+        if(ctx!=null)return ctx;
+        Properties p=new Properties();
+        p.setProperty("jcifs.smb.client.minVersion","SMB202");
+        p.setProperty("jcifs.smb.client.maxVersion","SMB302");
+        p.setProperty("jcifs.smb.client.connTimeout","5500");
+        p.setProperty("jcifs.smb.client.responseTimeout","11000");
+        p.setProperty("jcifs.smb.client.soTimeout","15000");
+        p.setProperty("jcifs.resolveOrder","DNS");
+        CIFSContext base=new BaseContext(new PropertyConfiguration(p));
+        String[] parts=login.split("\\\\",2);
+        ctx=login.isEmpty()?base.withGuestCrendentials():base.withCredentials(
+            new NtlmPasswordAuthenticator(parts.length>1?parts[0]:"",parts[parts.length-1],pass));
+        return ctx;
+    }
+    SmbFile smb(String relative) throws Exception{
+        if(!address.matches("[a-zA-Z0-9._-]+(:[0-9]+)?/.+")||address.contains("/../")||address.endsWith("/.."))
+            throw new IOException("请填写 主机/共享名/音乐文件夹");
+        return new SmbFile("smb://"+address+"/"+relative,context());
+    }
+    static String ext(String s){return s.substring(s.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);}
+    static boolean audio(String s){return !s.endsWith("/")&&ext(s).matches("dsf|dff|dsd|flac|ape|tak|wav|wv|alac|m4a|aiff|aif|tta|mp3|ogg|opus|aac|wma");}
+    static class Folder {
+        final ArrayList<String> items=new ArrayList<>();
+        String art;
+        void add(String s){
+            if(s.startsWith(".")||s.startsWith("$")||s.contains("\\")||s.contains("/")&&!s.endsWith("/"))return;
+            if(audio(s)||s.endsWith("/"))items.add(s);
+            else if(s.matches("(?i)(cover|folder|front)\\.(jpg|jpeg|png|webp)"))art=s;
+        }
+    }
+    Folder list(String dir)throws Exception{
+        Folder f=new Folder();
+        if(tree())listTree(dir,f);
+        else if(local()){
+            sandbox.mkdirs();
+            File[] files=new File(sandbox,dir).listFiles();
+            if(files!=null)for(File file:files)f.add(file.getName()+(file.isDirectory()?"/":""));
+        }else try(SmbFile folder=smb(dir)){
+            for(SmbFile file:folder.listFiles())try(SmbFile ignored=file){f.add(file.getName());}
+        }
+        java.text.Collator order=java.text.Collator.getInstance(Locale.CHINA);
+        f.items.sort((a,b)->{
+            if(a.endsWith("/")!=b.endsWith("/"))return a.endsWith("/")?-1:1;
+            int x=number(a),y=number(b);
+            return x==y?order.compare(a,b):Integer.compare(x,y);
+        });
+        return f;
+    }
+    static int number(String s){int n=0;for(int i=0;i<Math.min(7,s.length())&&s.charAt(i)>='0'&&s.charAt(i)<='9';i++)n=n*10+s.charAt(i)-48;return n;}
+    class Input implements Closeable {
+        private RandomAccessFile disk;
+        private FileInputStream document;
+        private SmbRandomAccessFile remote;
+        private SmbFile file;
+        final long size;
+        Input(String path)throws Exception{
+            if(tree()){
+                Uri uri=DocumentsContract.buildDocumentUriUsingTree(Uri.parse(address),documentId(path));
+                ParcelFileDescriptor p=resolver.openFileDescriptor(uri,"r");
+                if(p==null)throw new IOException("无法打开文件");
+                document=new ParcelFileDescriptor.AutoCloseInputStream(p);
+                try{size=document.getChannel().size();}
+                catch(IOException e){document.close();throw e;}
+            }else if(local()){
+                disk=new RandomAccessFile(new File(sandbox,path),"r");size=disk.length();
+            }else{
+                file=smb(path);
+                try{remote=new SmbRandomAccessFile(file,"r");size=remote.length();}
+                catch(Exception e){close();throw e;}
+            }
+        }
+        int read(byte[] b,long at,int n)throws IOException{
+            if(document!=null){document.getChannel().position(at);return document.read(b,0,n);}
+            if(disk!=null){disk.seek(at);return disk.read(b,0,n);}
+            remote.seek(at);return remote.read(b,0,n);
+        }
+        public void close()throws IOException{
+            try{if(document!=null)document.close();if(disk!=null)disk.close();if(remote!=null)remote.close();}
+            finally{if(file!=null)file.close();}
+        }
+    }
+    byte[] cover(String path)throws Exception{
+        try(Input in=new Input(path)){
+            if(in.size>6*1024*1024)return null;
+            byte[] data=new byte[(int)in.size];
+            if(in.read(data,0,data.length)==data.length)return data;
+        }
+        return null;
+    }
+}

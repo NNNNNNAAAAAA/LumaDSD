@@ -1,0 +1,200 @@
+// A seekable, read-only AVIOContext. Java owns the SMB handle and the AudioTrack.
+#include <jni.h>
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libswresample/swresample.h>
+#include <libavutil/opt.h>
+#include <libavutil/samplefmt.h>
+#include <limits.h>
+#include <errno.h>
+
+typedef struct {
+    JNIEnv *env;
+    jobject job;
+    jmethodID read,write;
+    jbyteArray array;
+    int64_t size, offset;
+    int channels, bytes;
+    uint8_t *pcm;
+    unsigned allocated;
+    SwrContext *swr;
+} Audio;
+static int pull(void *data,uint8_t *buf,int n) {
+    Audio *a=data;
+    JNIEnv *e=a->env;
+    n=FFMIN(n,262144);
+    if(a->offset>=a->size)return AVERROR_EOF;
+    int count=(*e)->CallIntMethod(e,a->job,a->read,a->array,a->offset,n);
+    if((*e)->ExceptionCheck(e)){(*e)->ExceptionClear(e);return AVERROR(EIO);}
+    if(count<0)return AVERROR_EXIT;
+    if(count==0)return AVERROR_EOF;
+    (*e)->GetByteArrayRegion(e,a->array,0,count,(jbyte*)buf);
+    a->offset+=count;
+    return count;
+}
+static int64_t move(void *data,int64_t p,int whence){
+    Audio *a=data;
+    whence &= ~AVSEEK_FORCE;
+    if(whence==AVSEEK_SIZE)return a->size;
+    int64_t base=whence==SEEK_SET?0:whence==SEEK_CUR?a->offset:whence==SEEK_END?a->size:-1;
+    if(base<0 || p < -base || p>INT64_MAX-base)return AVERROR(EINVAL);
+    return a->offset=base+p;
+}
+static int send_pcm(Audio *a,AVFrame *f){
+    int in=f?f->nb_samples:0;
+    int count=swr_get_out_samples(a->swr,in);
+    if(count<0 || count>4194304)return AVERROR_INVALIDDATA;
+    if(!count)return 0;
+    av_fast_malloc(&a->pcm,&a->allocated,(size_t)count*a->channels*a->bytes);
+    if(!a->pcm)return AVERROR(ENOMEM);
+    int got=swr_convert(a->swr,&a->pcm,count,f?(const uint8_t**)f->extended_data:NULL,in);
+    if(got<=0)return got;
+    JNIEnv *e=a->env;
+    jobject buffer=(*e)->NewDirectByteBuffer(e,a->pcm,got*a->channels*a->bytes);
+    if(!buffer)return AVERROR(ENOMEM);
+    int result=(*e)->CallIntMethod(e,a->job,a->write,buffer);
+    (*e)->DeleteLocalRef(e,buffer);
+    if((*e)->ExceptionCheck(e)){(*e)->ExceptionClear(e);return AVERROR(EIO);}
+    return result?got:AVERROR_EXIT;
+}
+JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject job,jlong size){
+    Audio a={.env=e,.job=job,.size=size};
+    jclass cls=(*e)->GetObjectClass(e,job);
+    a.read=(*e)->GetMethodID(e,cls,"read","([BJI)I");
+    a.write=(*e)->GetMethodID(e,cls,"write","(Ljava/nio/ByteBuffer;)I");
+    jmethodID open=(*e)->GetMethodID(e,cls,"output","(Ljava/lang/String;IIIJ[B)I");
+    jmethodID jump=(*e)->GetMethodID(e,cls,"jump","()J");
+    jmethodID moved=(*e)->GetMethodID(e,cls,"moved","(J)V");
+    a.array=(*e)->NewByteArray(e,262144);
+    int err=AVERROR(ENOMEM);
+    AVFormatContext *fmt=avformat_alloc_context();
+    AVCodecContext *dec=NULL;
+    AVPacket *pkt=av_packet_alloc();
+    AVFrame *frame=av_frame_alloc();
+    AVChannelLayout layout={0};
+    uint8_t *buffer=av_malloc(262144);
+    AVIOContext *io=buffer?avio_alloc_context(buffer,262144,0,&a,pull,NULL,move):NULL;
+    if(!io)av_free(buffer);
+    if(!io||!fmt||!pkt||!frame||!a.array)goto done;
+    fmt->pb=io;
+    fmt->flags|=AVFMT_FLAG_CUSTOM_IO;
+    fmt->probesize=2*1024*1024;
+    fmt->max_analyze_duration=1500000;
+    AVDictionary *opts=NULL;
+    av_dict_set(&opts,"protocol_whitelist","",0);
+    av_dict_set(&opts,"format_whitelist","dsf,iff,tak,flac,ape,wv,wav,aiff,mov,mp3,ogg,tta,aac,asf",0);
+    err=avformat_open_input(&fmt,NULL,NULL,&opts);
+    av_dict_free(&opts);
+    if(err<0)goto done;
+    if((err=avformat_find_stream_info(fmt,NULL))<0)goto done;
+    const AVCodec *codec=NULL;
+    int idx=av_find_best_stream(fmt,AVMEDIA_TYPE_AUDIO,-1,-1,&codec,0);
+    if(idx<0){err=idx;goto done;}
+    AVStream *st=fmt->streams[idx];
+    dec=avcodec_alloc_context3(codec);
+    if(!dec){err=AVERROR(ENOMEM);goto done;}
+    if((err=avcodec_parameters_to_context(dec,st->codecpar))<0)goto done;
+    if((err=avcodec_open2(dec,codec,NULL))<0)goto done;
+    a.channels=dec->ch_layout.nb_channels;
+    if(a.channels<1||a.channels>8||dec->sample_rate<=0){err=AVERROR_INVALIDDATA;goto done;}
+    if(dec->ch_layout.order==AV_CHANNEL_ORDER_UNSPEC){
+        av_channel_layout_uninit(&dec->ch_layout);
+        av_channel_layout_default(&dec->ch_layout,a.channels);
+    }
+    av_channel_layout_default(&layout,a.channels);
+    // Keep side/back surround pairs in their existing slots on Android.
+    if(a.channels==6 && dec->ch_layout.order==AV_CHANNEL_ORDER_NATIVE &&
+        (dec->ch_layout.u.mask==AV_CH_LAYOUT_5POINT1 || dec->ch_layout.u.mask==AV_CH_LAYOUT_5POINT1_BACK))
+        layout.u.mask=dec->ch_layout.u.mask;
+    jbyteArray art=NULL;
+    for(unsigned i=0;i<fmt->nb_streams;i++){
+        AVPacket *p=&fmt->streams[i]->attached_pic;
+        if(p->size>0&&p->size<=6*1024*1024){
+            art=(*e)->NewByteArray(e,p->size);
+            if(art)(*e)->SetByteArrayRegion(e,art,0,p->size,(const jbyte*)p->data);
+            break;
+        }
+    }
+    int64_t ms=fmt->duration>0?fmt->duration/1000:0;
+    if(!ms && st->duration>0)ms=av_rescale_q(st->duration,st->time_base,(AVRational){1,1000});
+    jstring name=(*e)->NewStringUTF(e,codec->name);
+    int rate=(*e)->CallIntMethod(e,job,open,name,a.channels,dec->sample_rate,dec->bits_per_raw_sample,(jlong)ms,art);
+    if((*e)->ExceptionCheck(e)||!rate){err=AVERROR_EXIT;goto done;}
+    a.bytes=rate>0?4:2;
+    err=swr_alloc_set_opts2(&a.swr,&layout,rate>0?AV_SAMPLE_FMT_FLT:AV_SAMPLE_FMT_S16,abs(rate),
+               &dec->ch_layout,dec->sample_fmt,dec->sample_rate,0,NULL);
+    if(err<0)goto done;
+    if(dec->sample_rate>abs(rate))av_opt_set_int(a.swr,"filter_size",64,0);
+    if(rate<0 && (dec->bits_per_raw_sample>16 || dec->sample_rate>192000))
+        av_opt_set_int(a.swr,"dither_method",SWR_DITHER_TRIANGULAR_HIGHPASS,0);
+    if((err=swr_init(a.swr))<0)goto done;
+    int64_t until=-1, audio_start=-1;
+    int raw_dsd=dec->codec_id==AV_CODEC_ID_DSD_MSBF || dec->codec_id==AV_CODEC_ID_DSD_LSBF ||
+        dec->codec_id==AV_CODEC_ID_DSD_MSBF_PLANAR || dec->codec_id==AV_CODEC_ID_DSD_LSBF_PLANAR;
+    for(;;){
+        jlong pos=(*e)->CallLongMethod(e,job,jump);
+        if(pos==-2){err=AVERROR_EXIT;break;}
+        if(pos>=0){
+            int64_t ts=av_rescale_q(pos,(AVRational){1,1000},st->time_base);
+            // Uncompressed DFF is byte-interleaved. DSF uses one planar block per channel.
+            // Seek to a whole block instead of building a packet index over SMB.
+            int direct=raw_dsd && audio_start>=0;
+            int success;
+            if(direct){
+                int block=FFMAX(a.channels,st->codecpar->block_align);
+                int64_t bytes=av_rescale(pos,(int64_t)a.channels*dec->sample_rate,1000);
+                bytes-=bytes%block;
+                success=bytes>=0 && bytes<size-audio_start && avio_seek(io,audio_start+bytes,SEEK_SET)>=0;
+                if(success)avformat_flush(fmt);
+            }else success=av_seek_frame(fmt,idx,ts,AVSEEK_FLAG_BACKWARD)>=0;
+            if(success){
+                avcodec_flush_buffers(dec);
+                swr_close(a.swr);
+                if((err=swr_init(a.swr))<0)goto done;
+                until=direct?-1:ts;
+            }else pos=-1;
+            (*e)->CallVoidMethod(e,job,moved,pos);
+            if((*e)->ExceptionCheck(e)){err=AVERROR_EXIT;break;}
+        }
+        err=av_read_frame(fmt,pkt);
+        int end=err==AVERROR_EOF;
+        if(err<0&&!end)break;
+        if(!end&&pkt->stream_index!=idx){av_packet_unref(pkt);continue;}
+        if(!end&&audio_start<0)audio_start=pkt->pos;
+        err=avcodec_send_packet(dec,end?NULL:pkt);
+        av_packet_unref(pkt);
+        if(err<0)break;
+        for(;;){
+            err=avcodec_receive_frame(dec,frame);
+            if(err==AVERROR(EAGAIN)||err==AVERROR_EOF)break;
+            if(err<0)goto done;
+            if(until>=0 && frame->pts!=AV_NOPTS_VALUE && frame->pts+frame->duration<until){
+                av_frame_unref(frame);continue;
+            }
+            until=-1;
+            err=send_pcm(&a,frame);
+            av_frame_unref(frame);
+            if(err<0)goto done;
+        }
+        if(end){
+            do{err=send_pcm(&a,NULL);}while(err>0);
+            break;
+        }
+    }
+done:
+    av_free(a.pcm);
+    swr_free(&a.swr);
+    av_channel_layout_uninit(&layout);
+    av_packet_free(&pkt);
+    av_frame_free(&frame);
+    avcodec_free_context(&dec);
+    avformat_close_input(&fmt);
+    if(io){av_freep(&io->buffer);avio_context_free(&io);}
+    if((*e)->ExceptionCheck(e))return NULL;
+    if(err<0){
+        char message[AV_ERROR_MAX_STRING_SIZE];
+        av_strerror(err,message,sizeof(message));
+        return (*e)->NewStringUTF(e,message);
+    }
+    return NULL;
+}

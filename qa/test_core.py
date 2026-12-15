@@ -1,0 +1,74 @@
+"""Run the platform-independent music tests with JDK 21. No network or audio devices."""
+from pathlib import Path
+import subprocess
+import tempfile
+import os
+
+root = Path(__file__).resolve().parents[1]
+test = r'''
+package net.lumadsd.tv;
+import java.util.*;
+import java.nio.*;
+import java.nio.charset.*;
+class CoreTest {
+    public static void main(String[] args) throws Exception {
+        Lrc l = Lrc.parse("[offset:+200]\n[00:02.30][00:04.300]Two\n[00:02.3]二\n[00:01.00]One");
+        assert l.timed && l.lines.size()==3;
+        assert l.index(799)==-1 && l.index(800)==0;
+        assert l.index(2100)==1 && l.lines.get(1).text.equals("Two\n二");
+        assert l.index(4100)==2 && l.index(1000)==0;
+        assert !Lrc.parse("[ar:Artist]\nHello").timed;
+        Lrc.Line w=Lrc.parse("[00:01.00]<00:01.00>A<00:02.00>B<00:03.00>C").lines.get(0);
+        assert w.text.equals("ABC") && w.highlight(1500)==1 && w.highlight(2200)==2;
+        String cue="PERFORMER \"Test\"\nTITLE \"Album\"\nFILE \"音乐.wav\" WAVE\n"+
+            "TRACK 01 AUDIO\nTITLE \"First\"\nINDEX 01 00:00:00\n"+
+            "TRACK 02 AUDIO\nTITLE \"Second\"\nINDEX 00 01:01:00\nINDEX 01 01:02:15\n";
+        assert Song.decode(cue.getBytes(Charset.forName("GB18030"))).equals(cue);
+        assert Song.decode(cue.getBytes(StandardCharsets.UTF_16)).equals(cue);
+        for(String[] data:new String[][]{
+            {"UTF-8","音乐测试"},{"UTF-16LE","音乐测试"},{"UTF-16BE","音樂測試"},
+            {"GB18030","张学友的音乐"},{"Big5","張學友的音樂"},{"Shift_JIS","あの夏の空"},
+            {"EUC-JP","あの夏の空"},{"EUC-KR","아름다운 음악"},{"windows-1252","Été à Noël"}}){
+            String text=cue.replace("音乐",data[1]).replace("First",data[1]);
+            String file=data[1]+".flac";
+            CueText got=CueText.read(text.getBytes(data[0]),Collections.singletonList(file),null);
+            assert got.text.equals(text):data[0]+" => "+got.encoding+" "+got.text;
+            CueText forced=CueText.read(text.getBytes(data[0]),Collections.emptyList(),data[0]);
+            assert forced.text.equals(text);
+            String asciiFile=text.replace(data[1]+".wav","CD.wav");
+            CueText auto=CueText.read(asciiFile.getBytes(data[0]),Collections.singletonList("CD.flac"),null);
+            assert auto.text.equals(asciiFile):"ASCII FILE "+data[0]+" => "+auto.encoding+" "+auto.text;
+        }
+        for(String wrong:new String[]{"ISO-8859-1","GB18030"}){
+            String original=cue.replace("First","你好");
+            String broken=new String(original.getBytes(StandardCharsets.UTF_8),wrong);
+            CueText fixed=CueText.read(broken.getBytes(StandardCharsets.UTF_8),Collections.singletonList("音乐.flac"),null);
+            assert fixed.repaired && fixed.text.equals(original):wrong+" "+fixed.text;
+        }
+        System.out.println("PASS: encoding detection, manual selection and reversible repairs");
+        List<String> files=Arrays.asList("音乐.flac");
+        List<Song> tracks=Song.cue("A","Test/",files,cue);
+        assert tracks.size()==2 && tracks.get(0).to==62200 && tracks.get(1).from==62200;
+        assert tracks.get(1).title.equals("Second") && tracks.get(0).album.equals("Album");
+        assert !tracks.get(0).key().equals(tracks.get(1).key());
+        assert Song.cue("A","",files,cue.replace("音乐.wav","../音乐.wav")).isEmpty();
+        assert Song.cue("A","",files,cue.replace("01:02:15","99:72:77")).size()==1;
+        Dop d=new Dop(2);
+        ByteBuffer b=d.pack(ByteBuffer.wrap(new byte[]{1,2,3,4,5,6,7,8}),0,true,false);
+        for(int n:new int[]{2,1,5,6,5,5,4,3,250,8,7,250})assert (b.get()&255)==n;
+        assert !b.hasRemaining();
+        d=new Dop(2);
+        assert !d.pack(ByteBuffer.wrap(new byte[]{1,2}),0,false,true).hasRemaining();
+        b=d.pack(ByteBuffer.wrap(new byte[]{4,8}),0,false,true);
+        for(int n:new int[]{32,128,5,16,64,5})assert (b.get()&255)==n;
+        System.out.println("PASS: LRC, enhanced timestamps, mixed encodings, CUE bounds, DoP packing");
+    }
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'CoreTest.java'
+    path.write_text(test, encoding='utf-8')
+    dep = str(root / 'local/libs/juniversalchardet-2.4.0.jar')
+    subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Lrc', 'Dop', 'CueText')]], check=True)
+    subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

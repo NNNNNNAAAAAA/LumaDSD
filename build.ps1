@@ -22,9 +22,10 @@ foreach($line in Get-Content deps.txt) {
     if((Get-FileHash $dest).Hash -ne $hash){ throw "Hash mismatch $path" }
 }
 if($Dependencies -or !(Test-Path local/prefab)){tar -xf local/ff8.aar -C local prefab}
-if($Dependencies -or !(Test-Path local/dex/classes.dex)) {
+if($Dependencies -or !(Test-Path local/dex/classes.dex) -or !(Test-Path local/deps.sha256) -or ((Get-Content local/deps.sha256 -Raw).Trim() -ne (Get-FileHash deps.txt).Hash)) {
     python qa/strip.py
     java -Xmx2g -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --min-api 26 --lib $jar --output local/dex local/combined.jar
+    (Get-FileHash deps.txt).Hash | Set-Content local/deps.sha256
 }
 if(!$Release -and !(Test-Path local/debug.jks)){
     keytool -genkeypair -keystore local/debug.jks -storepass android -alias debug -keypass android -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Luma Debug"

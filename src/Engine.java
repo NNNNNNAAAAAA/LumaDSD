@@ -1,42 +1,91 @@
 package net.lumadsd.tv;
 
 import android.media.*;
-import android.util.Log;
-import java.nio.ByteBuffer;
+import java.nio.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.io.*;
 
 final class Engine implements Runnable {
     static { System.loadLibrary("ffmpeg");System.loadLibrary("luma"); }
-    private native String stream(long size);
+    private native String stream(long size,boolean probe);
     final Main ui;
     final Library library;
+    final Song item;
     final String path;
+    final int route;
     private Library.Input src;
-    private volatile AudioTrack track;
-    private volatile boolean cancelled;
-    volatile boolean paused;
+    volatile AudioTrack track;
+    volatile boolean cancelled,paused;
     private final AtomicLong request=new AtomicLong(-1);
-    volatile int rate;
-    private int stride;
+    private final CountDownLatch gate=new CountDownLatch(1);
+    private Engine previous;
+    private volatile boolean transferred;
+    private boolean boundary,shortFile;
+    private volatile long base;
     private long written;
-    volatile long offset, duration;
+    private int stride;
+    int pcmBits;
+    private AudioDeviceInfo preferred;
+    private boolean mixer;
+    private Dop dop;
+    volatile long offset,duration;
+    volatile int rate;
+    String embedded="",input="",output="",transition="";
     private String error;
-    private boolean shortFile;
-    Engine(Main m,Library lib,String path){ui=m;library=lib;this.path=path;}
-    void cancel(){cancelled=true;}
-    void seek(long value){if(duration>0)request.set(Math.max(0,Math.min(duration-1,value)));}
+    Engine(Main m,Library lib,Song s){
+        ui=m;library=lib;item=s;path=s.path;route=m.route;
+    }
+    void begin(Engine prior,long resume){
+        previous=prior;
+        if(resume>0||item.from>0)request.set(item.from+resume);
+        gate.countDown();
+    }
+    void cancel(){cancelled=true;gate.countDown();}
+    boolean waitTurn(){
+        try{gate.await();}catch(InterruptedException ex){cancelled=true;}
+        return !cancelled;
+    }
+    static boolean probe(Main m,Library lib,Song s){
+        Engine job=new Engine(m,lib,s);
+        try(Library.Input input=lib.new Input(s.path)){
+            job.src=input;return job.stream(input.size,true)==null&&job.error==null;
+        }catch(Exception|LinkageError ignored){return false;}
+    }
+    void tag(int key,byte[] raw){
+        String value=new String(raw,java.nio.charset.StandardCharsets.UTF_8).trim();
+        if(value.isEmpty())return;
+        if(key==4){embedded=value;return;}
+        if(key==3)item.genre=value;
+        else if(!item.cue){
+            if(key==0)item.title=value;
+            if(key==1)item.artist=value;
+            if(key==2)item.album=value;
+        }
+    }
+    void seek(long value){
+        if(duration>0)request.set(item.from+Math.max(0,Math.min(duration-1,value)));
+    }
     long jump(){return cancelled?-2:request.getAndSet(-1);}
+    long head(){return track==null?0:Integer.toUnsignedLong(track.getPlaybackHeadPosition());}
     long position(){
-        AudioTrack t=track;
-        try{return t==null?offset:offset+Integer.toUnsignedLong(t.getPlaybackHeadPosition())*1000/rate;}
+        try{return track==null||rate==0?offset:offset+Math.max(0,head()-base)*1000/rate;}
         catch(Exception ignored){return offset;}
     }
     void moved(long ms){
-        if(ms<0){ui.post(this,()->ui.message("此曲目暂不支持定位"));return;}
-        track.pause();track.flush();written=0;offset=ms;
-        if(!paused)track.play();ui.post(this,ui::syncPlayer);
+        if(ms<0){
+            if(item.from>0){error="无法定位此 CUE 分轨";boundary=true;}
+            else ui.post(this,()->ui.message("此曲目暂不支持定位"));
+            return;
+        }
+        if(written!=0||base==0){
+            track.pause();track.flush();base=0;written=0;
+            if(dop!=null)dop=new Dop(dop.channels);
+            if(!paused)track.play();
+        }
+        offset=ms-item.from;
+        ui.post(this,ui::syncPlayer);
     }
     int read(byte[] b,long at,int n){
         if(cancelled)return -1;
@@ -48,54 +97,111 @@ final class Engine implements Runnable {
                 if(header.getInt(0)==0x44534420)shortFile=Long.reverseBytes(header.getLong(12))>src.size;
             }
             return Math.max(0,count);
-        }
-        catch(Exception e){error="读取中断 · "+e.getMessage();return -1;}
+        }catch(Exception e){error="读取中断，请检查网络和文件";return -1;}
     }
     static String channels(int n){return n==6?"5.1":n==8?"7.1":n==2?"2.0":n==1?"单声道":n+" 声道";}
     static String khz(int hz){return (hz%1000==0?""+hz/1000:Float.toString(hz/1000f))+" kHz";}
-    int output(String codec,int ch,int hz,int bits,long ms,byte[] image){
-        if(cancelled)return 0;
-        duration=ms;
-        int mask;
+    static int mask(int ch){
         switch(ch){
-            case 1:mask=AudioFormat.CHANNEL_OUT_MONO;break;
-            case 2:mask=AudioFormat.CHANNEL_OUT_STEREO;break;
-            case 3:mask=AudioFormat.CHANNEL_OUT_STEREO|AudioFormat.CHANNEL_OUT_FRONT_CENTER;break;
-            case 4:mask=AudioFormat.CHANNEL_OUT_QUAD;break;
-            case 5:mask=AudioFormat.CHANNEL_OUT_QUAD|AudioFormat.CHANNEL_OUT_FRONT_CENTER;break;
-            case 6:mask=AudioFormat.CHANNEL_OUT_5POINT1;break;
-            case 8:mask=AudioFormat.CHANNEL_OUT_7POINT1_SURROUND;break;
-            default:error="不支持的声道布局 · "+ch;return 0;
+            case 1:return AudioFormat.CHANNEL_OUT_MONO;
+            case 2:return AudioFormat.CHANNEL_OUT_STEREO;
+            case 3:return AudioFormat.CHANNEL_OUT_STEREO|AudioFormat.CHANNEL_OUT_FRONT_CENTER;
+            case 4:return AudioFormat.CHANNEL_OUT_QUAD;
+            case 5:return AudioFormat.CHANNEL_OUT_QUAD|AudioFormat.CHANNEL_OUT_FRONT_CENTER;
+            case 6:return AudioFormat.CHANNEL_OUT_5POINT1;
+            case 8:return AudioFormat.CHANNEL_OUT_7POINT1_SURROUND;
+            default:return 0;
         }
+    }
+    int output(String codec,int ch,int hz,int bits,long ms,byte[] image){
+        if(!waitTurn())return 0;
+        duration=Math.max(0,(item.to>0?item.to:ms)-item.from);
+        if(ms>0&&item.from>=ms){error="分轨时间超出文件";return 0;}
+        if(duration>0&&request.get()>=duration+item.from)request.set(item.from);
         boolean dsd=codec.startsWith("dsd")||codec.equals("dst");
         String format=dsd?("DSD"+Math.round(hz*8/44100.0)+(codec.equals("dst")?" · DST":"")):
                 codec.toUpperCase(Locale.ROOT).replaceFirst("PCM_.*","PCM")+"  "+khz(hz)+(bits>0?" / "+bits+" bit":"");
-        String source=format+"  ·  "+channels(ch)+(shortFile?"  ·  文件不完整":"");
+        input=format+"  ·  "+channels(ch)+(shortFile?"  ·  文件不完整":"");
+        int mask=mask(ch);
+        if(mask==0){error="不支持的声道布局 · "+ch;return 0;}
+        boolean raw=route==4&&codec.startsWith("dsd");
+        if(route==4&&!raw){error="DoP 需要未压缩 DSD，请切回 PCM";return 0;}
         int desired=hz;
         while(desired>192000)desired/=2;
-        for(int sr:new LinkedHashSet<>(Arrays.asList(desired,desired/2,48000,44100))){
+        if(raw)desired=hz/2;
+        preferred=Route.find(ui.audio,route);
+        boolean strict=route>=3;
+        if(strict&&preferred==null){error="USB DAC 不可用，请检查连接";return 0;}
+        if(ch==6&&preferred!=null){
+            int sides=AudioFormat.CHANNEL_OUT_STEREO|AudioFormat.CHANNEL_OUT_FRONT_CENTER|AudioFormat.CHANNEL_OUT_LOW_FREQUENCY|
+                AudioFormat.CHANNEL_OUT_SIDE_LEFT|AudioFormat.CHANNEL_OUT_SIDE_RIGHT;
+            for(int m:preferred.getChannelMasks())if(m==sides||m==mask){mask=m;break;}
+        }
+        Set<Integer> rates=new LinkedHashSet<>();rates.add(desired);
+        if(!strict){
+            if(preferred!=null)for(int sr:preferred.getSampleRates())if(sr>0&&sr<=192000&&sr<=desired&&desired%sr==0)rates.add(sr);
+            rates.add(48000);rates.add(44100);rates.add(desired/2);
+        }
+        for(int sr:rates){
             if(sr<32000&&sr!=desired)continue;
-            for(int encoding:new int[]{AudioFormat.ENCODING_PCM_FLOAT,AudioFormat.ENCODING_PCM_16BIT}){
+            int[] choices={AudioFormat.ENCODING_PCM_FLOAT,AudioFormat.ENCODING_PCM_16BIT};
+            if(android.os.Build.VERSION.SDK_INT>=31&&preferred!=null){
+                choices=new int[]{AudioFormat.ENCODING_PCM_32BIT,AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                    AudioFormat.ENCODING_PCM_FLOAT,AudioFormat.ENCODING_PCM_16BIT};
+            }
+            if(raw)choices=new int[]{AudioFormat.ENCODING_PCM_24BIT_PACKED};
+            for(int encoding:choices){
                 boolean fp=encoding==AudioFormat.ENCODING_PCM_FLOAT;
-                int min=AudioTrack.getMinBufferSize(sr,mask,encoding);
-                if(min<=0)continue;
-                AudioTrack test=null;
+                pcmBits=fp?0:encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED?24:
+                    encoding==AudioFormat.ENCODING_PCM_32BIT?32:16;
+                if(strict&&!raw&&pcmBits==16&&(dsd||bits>16))continue;
                 try{
-                    stride=ch*(fp?4:2);
-                    test=new AudioTrack.Builder().setAudioAttributes(Main.ATTR)
-                        .setAudioFormat(new AudioFormat.Builder().setChannelMask(mask).setSampleRate(sr).setEncoding(encoding).build())
-                        .setBufferSizeInBytes(Math.max(min*2,sr*stride/2)).setTransferMode(AudioTrack.MODE_STREAM).build();
-                    if(test.getState()!=AudioTrack.STATE_INITIALIZED){test.release();continue;}
-                    test.play();
-                    rate=test.getSampleRate();track=test;
-                    String out="PCM  "+khz(rate)+(fp?" / Float":" / 16 bit")+"  ·  "+channels(ch);
-                    Log.i("LumaAudio",source+" -> "+out);
-                    ui.post(this,()->ui.playing(source,out,image));
-                    return fp?rate:-rate;
-                }catch(RuntimeException ex){if(test!=null)test.release();}
+                    int min=AudioTrack.getMinBufferSize(sr,mask,encoding);
+                    if(min<=0)continue;
+                    stride=ch*(fp?4:pcmBits/8);
+                    AudioFormat f=new AudioFormat.Builder().setChannelMask(mask).setSampleRate(sr).setEncoding(encoding).build();
+                    if(previous!=null&&previous.route==route&&previous.track!=null&&previous.track.getFormat().equals(f)&&!strict){
+                        base=previous.base+previous.written/previous.stride;
+                        track=previous.track;previous.track=null;
+                        mixer=previous.mixer;preferred=previous.preferred;previous=null;
+                        transition="复用输出 · 连续播放";
+                    }else{
+                        releasePrior(true);
+                        if(cancelled)return 0;
+                        mixer=Route.request(ui.audio,preferred,f,strict);
+                        if(strict&&!mixer)continue;
+                        track=new AudioTrack.Builder().setAudioAttributes(Main.ATTR).setAudioFormat(f)
+                            .setBufferSizeInBytes(Math.max(min*2,sr*stride/2)).setTransferMode(AudioTrack.MODE_STREAM).build();
+                        if(track.getState()!=AudioTrack.STATE_INITIALIZED)throw new IllegalStateException();
+                        if(preferred!=null&&!track.setPreferredDevice(preferred)&&strict)throw new IllegalStateException();
+                        track.play();
+                        if(strict){
+                            for(int n=0;n<20&&!secureRoute()&&!cancelled;n++)Thread.sleep(10);
+                            if(!secureRoute())throw new IllegalStateException();
+                        }
+                        transition="新建输出";
+                    }
+                    if(raw)dop=new Dop(ch);
+                    rate=track.getSampleRate();
+                    output=(raw?"DoP  ":"PCM  ")+khz(rate)+(fp?" / Float":" / "+pcmBits+" bit")+"  ·  "+channels(ch);
+                    ui.post(this,()->ui.playing(input,output,image));
+                    return raw?Integer.MAX_VALUE:pcmBits==16?-rate:rate;
+                }catch(Exception ex){release();}
             }
         }
-        error="系统无法创建 "+channels(ch)+" PCM 输出";return 0;
+        error=strict?"没有匹配的 USB 位完美通路，已停止":"系统无法创建 "+channels(ch)+" PCM 输出";return 0;
+    }
+    boolean secureRoute(){
+        AudioDeviceInfo d=track.getRoutedDevice();
+        return d!=null&&preferred!=null&&d.getId()==preferred.getId()&&Route.confirmed(ui.audio,d,track.getFormat());
+    }
+    String details(){
+        AudioTrack t=track;
+        String routeName="等待路由";
+        try{if(t!=null)routeName=Route.device(t.getRoutedDevice());}catch(RuntimeException ignored){}
+        return "音源    "+input+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
+            "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+
+            (mixer?"\nUSB 混音器偏好已应用":"")+(route>=3?"\n位完美通路检查已开启":"");
     }
     private boolean ready()throws InterruptedException{
         if(paused&&!cancelled){
@@ -105,10 +211,20 @@ final class Engine implements Runnable {
         }
         return !cancelled;
     }
+    int dsd(ByteBuffer bytes,int skip,boolean planar,boolean lsb){
+        return write(dop.pack(bytes,skip,planar,lsb));
+    }
     int write(ByteBuffer data){
         try{
+            if(boundary)return 0;
+            if(item.to>0){
+                long left=Math.round((duration-offset)*rate/1000.0)*stride-written;
+                if(left<=0){boundary=true;return 0;}
+                if(left<data.remaining())data.limit(data.position()+(int)left);
+            }
             while(data.hasRemaining()&&ready()){
                 if(request.get()>=0)return 1;
+                if(route>=3&&!secureRoute()){error="USB 通路已改变，已停止";return 0;}
                 int n=track.write(data,data.remaining(),AudioTrack.WRITE_BLOCKING);
                 if(n<0){error="音频输出中断 "+n;return 0;}
                 if(n==0)Thread.sleep(5);
@@ -117,25 +233,52 @@ final class Engine implements Runnable {
             return cancelled?0:1;
         }catch(Exception e){error="音频输出失败";return 0;}
     }
+    private void drain(){
+        try{
+            int waits=0;
+            while(track!=null&&ready()&&head()<base+written/stride&&waits++<250)Thread.sleep(10);
+        }catch(Exception ignored){}
+    }
+    private void releasePrior(boolean drain){
+        if(previous==null)return;
+        if(drain&&!cancelled)previous.drain();
+        previous.release();previous=null;
+    }
+    private void release(){
+        AudioTrack t=track;track=null;
+        if(t!=null){
+            try{t.pause();t.flush();}catch(RuntimeException ignored){}
+            t.release();
+        }
+        if(mixer){Route.clear(ui.audio,preferred);mixer=false;}
+    }
+    void handoff(Engine next){
+        transferred=true;next.begin(this,0);
+    }
     public void run(){
-        if(cancelled)return;
+        if(cancelled){releasePrior(false);return;}
         try(Library.Input input=library.new Input(path)){
             src=input;
-            String result=stream(input.size);
-            if(error==null)error=shortFile?"文件可能已截断，请核对原文件":result;
+            String result=stream(input.size,false);
+            if(error==null&&!boundary)error=shortFile?"文件可能已截断，请核对原文件":result;
             if(error==null&&written==0)error="没有可解码的音频";
+        }catch(Exception|LinkageError e){error="无法打开音轨，请检查文件或连接";}
+        try{
+            if(!waitTurn())return;
             if(error==null){
-                int waits=0;
-                while(ready()&&Integer.toUnsignedLong(track.getPlaybackHeadPosition())<written/stride&&waits++<180)Thread.sleep(10);
+                CountDownLatch done=new CountDownLatch(1);
+                ui.runOnUiThread(()->{
+                    try{if(!cancelled&&ui.song==this&&!ui.isDestroyed())ui.advance(this);}
+                    finally{done.countDown();}
+                });
+                while(!cancelled&&!done.await(100,TimeUnit.MILLISECONDS)){}
+                if(!transferred)drain();
             }
-        }catch(Exception|LinkageError e){error=e.getMessage()==null?"无法打开音轨":e.getMessage();}
+        }catch(InterruptedException ex){cancelled=true;}
         finally{
-            AudioTrack t=track;track=null;
-            if(t!=null){try{t.pause();t.flush();}finally{t.release();}}
+            releasePrior(true);
+            if(!transferred)release();
         }
-        if(!cancelled){
-            if(error!=null)Log.w("LumaAudio","Playback failed");
-            ui.post(this,()->ui.finished(error));
-        }
+        if(!cancelled&&!transferred)ui.post(this,()->ui.finished(error));
     }
 }

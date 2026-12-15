@@ -17,10 +17,22 @@ class Sleeve extends View {
             while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>900)opts.inSampleSize*=2;
             bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
         }
+        Main m=(Main)getContext();
+        android.graphics.drawable.GradientDrawable tint=new android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,new int[]{0xff223540,0xff121e29,0xff0d151e});
+        if(bitmap!=null){
+            Bitmap tiny=Bitmap.createScaledBitmap(bitmap,7,7,true);
+            android.graphics.drawable.BitmapDrawable glow=new android.graphics.drawable.BitmapDrawable(getResources(),tiny);
+            glow.setFilterBitmap(true);
+            tint.setColors(new int[]{0xaa101d27,0xd3101822,0xf00d151e});
+            m.background.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{glow,tint}));
+        }else m.background.setBackground(tint);
         invalidate();
     }
     protected void onDraw(Canvas c){
-        c.scale(getWidth()/320f,getHeight()/210f);
+        float factor=Math.min(getWidth()/320f,getHeight()/210f);
+        c.translate((getWidth()-320*factor)/2,(getHeight()-210*factor)/2);
+        c.scale(factor,factor);
         p.setColor(0xff080c13);c.drawCircle(215,105,104,p);
         p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1);
         for(int r=43;r<103;r+=3){p.setColor(r%2==0?0xff29323a:0xff1d242f);c.drawCircle(215,105,r,p);}

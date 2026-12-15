@@ -161,7 +161,7 @@ final class LibraryMenu {
             .setNegativeButton("取消",(d,i)->backToList(item)).setPositiveButton("移除",(d,i)->{
                 boolean active=removed.contains(data.active);
                 data.remove(item);
-                if(playing)ui.clearQueue();
+                for(Entry entry:removed)ui.shelf.forget(entry);
                 if(active)ui.clearBrowser();
                 removed.stream().map(e->e.address).distinct().filter(a->a.startsWith("content://"))
                     .filter(a->data.entries.stream().noneMatch(e->e.address.equals(a))).forEach(a->{
@@ -183,7 +183,13 @@ final class LibraryMenu {
         boolean connectionChanged=before!=null&&(!before.address.equals(after.address)||
             !before.user.equals(after.user)||!before.cipher.equals(after.cipher));
         data.save(before,after,open);
-        if(connectionChanged&&ui.queued(before))ui.clearQueue();
+        if(connectionChanged){
+            if(!before.address.equals(after.address)||!before.user.equals(after.user))ui.shelf.forget(before);
+            else{
+                ui.cancelWarm();
+                if(ui.queued(before))ui.clearQueue();
+            }
+        }
         if(open)ui.activate(after);
         else{
             if(active&&connectionChanged){data.select(null);ui.clearBrowser();}

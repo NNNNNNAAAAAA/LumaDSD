@@ -106,7 +106,8 @@ final class Library {
     }
     private void listTree(String path,Folder result)throws IOException{
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(address),documentId(path));
-        String[] fields={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE};
+        String[] fields={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED};
         try(Cursor c=resolver.query(children,fields,null,null,null)){
             if(c==null)throw new IOException("文件夹不可用");
             while(c.moveToNext()){
@@ -114,6 +115,10 @@ final class Library {
                 if(name==null||name.contains("/"))continue;
                 if(Document.MIME_TYPE_DIR.equals(c.getString(2)))name+="/";
                 ids.put(path+name,c.getString(0));result.add(name);
+                if(result.scanning&&audio(name)){
+                    int size=c.getColumnIndex(Document.COLUMN_SIZE),date=c.getColumnIndex(Document.COLUMN_LAST_MODIFIED);
+                    if(size>=0&&date>=0)result.version(name,c.getLong(size),c.getLong(date));
+                }
             }
         }
     }
@@ -136,27 +141,56 @@ final class Library {
         checkAddress();
         return new SmbFile("smb://"+address+"/"+relative,context());
     }
-    static String ext(String s){return s.substring(s.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);}
+    static String ext(String s){int dot=s.lastIndexOf('.');return dot<0?"":s.substring(dot+1).toLowerCase(Locale.ROOT);}
     static boolean audio(String s){return !s.endsWith("/")&&ext(s).matches("dsf|dff|dsd|flac|ape|tak|wav|wv|alac|m4a|aiff|aif|tta|mp3|ogg|opus|aac|wma");}
     static class Folder {
+        boolean scanning;
+        final Map<String,String> versions=new HashMap<>();
+        void version(String name,long size,long date){
+            if(size>0&&date>0)versions.put(name,size+"/"+date);
+        }
         final ArrayList<String> items=new ArrayList<>();
+        final ArrayList<String> lyrics=new ArrayList<>(),cues=new ArrayList<>();
+        ArrayList<String> audioFiles(){
+            ArrayList<String> names=new ArrayList<>();
+            for(String s:items)if(audio(s))names.add(s);
+            return names;
+        }
+        Song song(String id,String dir,String file){
+            Song s=new Song(id,dir+file);decorate(s);return s;
+        }
+        void decorate(Song s){
+            s.art=art==null?"":art;
+            for(String l:lyrics)if(Song.stem(l).equalsIgnoreCase(s.title)){s.lrc=l;return;}
+            for(String l:lyrics)if(Song.stem(l).equalsIgnoreCase(Song.stem(s.file()))){s.lrc=l;return;}
+        }
         String art;
         void add(String s){
             if(s.startsWith(".")||s.startsWith("$")||s.contains("\\")||s.contains("/")&&!s.endsWith("/"))return;
             if(audio(s)||s.endsWith("/"))items.add(s);
-            else if(s.matches("(?i)(cover|folder|front)\\.(jpg|jpeg|png|webp)"))art=s;
+            else if(ext(s).equals("lrc"))lyrics.add(s);
+            else if(ext(s).equals("cue")){items.add(s);cues.add(s);}
+            else if(s.matches("(?i)(cover|folder|front|album)\\.(jpg|jpeg|png|webp)"))art=s;
         }
     }
-    Folder list(String dir)throws Exception{
-        Folder f=new Folder();
+    Folder list(String dir)throws Exception{return list(dir,false);}
+    Folder list(String dir,boolean scan)throws Exception{
+        Folder f=new Folder();f.scanning=scan;
         if(shares(dir))listShares(f);
         else if(tree())listTree(dir,f);
         else if(local()){
             sandbox.mkdirs();
             File[] files=new File(sandbox,dir).listFiles();
-            if(files!=null)for(File file:files)f.add(file.getName()+(file.isDirectory()?"/":""));
+            if(files==null&&scan)throw new IOException("目录不可用");
+            if(files!=null)for(File file:files){
+                f.add(file.getName()+(file.isDirectory()?"/":""));
+                if(scan&&file.isFile())f.version(file.getName(),file.length(),file.lastModified());
+            }
         }else try(SmbFile folder=smb(dir)){
-            for(SmbFile file:folder.listFiles())try(SmbFile ignored=file){f.add(file.getName());}
+            for(SmbFile file:folder.listFiles())try(SmbFile ignored=file){
+                String name=file.getName();f.add(name);
+                if(scan&&audio(name))try{f.version(name,file.length(),file.lastModified());}catch(IOException ignoredStamp){}
+            }
         }
         java.text.Collator order=java.text.Collator.getInstance(Locale.CHINA);
         f.items.sort((a,b)->{
@@ -199,12 +233,33 @@ final class Library {
             finally{if(file!=null)file.close();}
         }
     }
-    byte[] cover(String path)throws Exception{
+    String text(String path)throws Exception{
+        byte[] bytes=small(path,1024*1024);
+        return bytes==null?"":Song.decode(bytes);
+    }
+    ArrayList<Song> cue(String id,String dir,Folder f,String cue,android.content.SharedPreferences prefs)throws Exception{
+        byte[] raw=small(dir+cue,1024*1024);
+        if(raw==null)throw new IOException();
+        String selection=prefs.getString(CueText.key(id,dir+cue),"");
+        return split(id,dir,f,CueText.read(raw,f.audioFiles(),selection));
+    }
+    ArrayList<Song> split(String id,String dir,Folder f,CueText decoded){
+        ArrayList<Song> songs=Song.cue(id,dir,f.audioFiles(),decoded.text);
+        for(Song s:songs)f.decorate(s);
+        return songs;
+    }
+    byte[] cover(String path)throws Exception{return small(path,6*1024*1024);}
+    byte[] small(String path,int limit)throws Exception{
         try(Input in=new Input(path)){
-            if(in.size>6*1024*1024)return null;
+            if(in.size<=0||in.size>limit)return null;
             byte[] data=new byte[(int)in.size];
-            if(in.read(data,0,data.length)==data.length)return data;
+            byte[] chunk=new byte[Math.min(65536,data.length)];
+            for(int at=0;at<data.length;){
+                int n=in.read(chunk,at,Math.min(chunk.length,data.length-at));
+                if(n<=0)throw new EOFException();
+                System.arraycopy(chunk,0,data,at,n);at+=n;
+            }
+            return data;
         }
-        return null;
     }
 }

@@ -7,6 +7,7 @@
 #include <libavutil/samplefmt.h>
 #include <limits.h>
 #include <errno.h>
+#include <string.h>
 
 typedef struct {
     JNIEnv *env;
@@ -14,7 +15,8 @@ typedef struct {
     jmethodID read,write;
     jbyteArray array;
     int64_t size, offset;
-    int channels, bytes;
+    int channels, bytes, packed;
+    int64_t skip;
     uint8_t *pcm;
     unsigned allocated;
     SwrContext *swr;
@@ -50,14 +52,45 @@ static int send_pcm(Audio *a,AVFrame *f){
     int got=swr_convert(a->swr,&a->pcm,count,f?(const uint8_t**)f->extended_data:NULL,in);
     if(got<=0)return got;
     JNIEnv *e=a->env;
-    jobject buffer=(*e)->NewDirectByteBuffer(e,a->pcm,got*a->channels*a->bytes);
+    int drop=(int)FFMIN(a->skip,got);
+    a->skip-=drop;
+    if(drop==got)return got;
+    uint8_t *start=a->pcm+drop*a->channels*a->bytes;
+    int samples=(got-drop)*a->channels;
+    // swr emits native little-endian S32. Android packed 24-bit takes the top three bytes.
+    if(a->packed){
+        for(int i=0;i<samples;i++){
+            start[i*3]=start[i*4+1];
+            start[i*3+1]=start[i*4+2];
+            start[i*3+2]=start[i*4+3];
+        }
+    }
+    jobject buffer=(*e)->NewDirectByteBuffer(e,start,samples*(a->packed?3:a->bytes));
     if(!buffer)return AVERROR(ENOMEM);
     int result=(*e)->CallIntMethod(e,a->job,a->write,buffer);
     (*e)->DeleteLocalRef(e,buffer);
     if((*e)->ExceptionCheck(e)){(*e)->ExceptionClear(e);return AVERROR(EIO);}
     return result?got:AVERROR_EXIT;
 }
-JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject job,jlong size){
+static void tags(JNIEnv *e,jobject job,jclass cls,AVDictionary *dict,int probe){
+    const AVDictionaryEntry *tag=NULL;
+    jmethodID put=(*e)->GetMethodID(e,cls,"tag","(I[B)V");
+    while((tag=av_dict_iterate(dict,tag))){
+        int k=!strcasecmp(tag->key,"title")?0:!strcasecmp(tag->key,"artist")?1:
+            !strcasecmp(tag->key,"album")?2:!strcasecmp(tag->key,"genre")?3:
+            (!strncasecmp(tag->key,"lyrics",6)||!strcasecmp(tag->key,"unsyncedlyrics"))?4:-1;
+        if(k<0||(probe&&k==4))continue;
+        size_t n=strlen(tag->value);
+        if(!n||n>(k==4?1048576:4096))continue;
+        jbyteArray bytes=(*e)->NewByteArray(e,(jsize)n);
+        if(!bytes)return;
+        (*e)->SetByteArrayRegion(e,bytes,0,(jsize)n,(const jbyte*)tag->value);
+        (*e)->CallVoidMethod(e,job,put,k,bytes);
+        (*e)->DeleteLocalRef(e,bytes);
+        if((*e)->ExceptionCheck(e))return;
+    }
+}
+JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject job,jlong size,jboolean probe){
     Audio a={.env=e,.job=job,.size=size};
     jclass cls=(*e)->GetObjectClass(e,job);
     a.read=(*e)->GetMethodID(e,cls,"read","([BJI)I");
@@ -86,11 +119,19 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
     err=avformat_open_input(&fmt,NULL,NULL,&opts);
     av_dict_free(&opts);
     if(err<0)goto done;
+    tags(e,job,cls,fmt->metadata,probe);
+    if(probe){
+        for(unsigned i=0;i<fmt->nb_streams;i++)
+            if(fmt->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO)
+                tags(e,job,cls,fmt->streams[i]->metadata,1);
+        err=0;goto done;
+    }
     if((err=avformat_find_stream_info(fmt,NULL))<0)goto done;
     const AVCodec *codec=NULL;
     int idx=av_find_best_stream(fmt,AVMEDIA_TYPE_AUDIO,-1,-1,&codec,0);
     if(idx<0){err=idx;goto done;}
     AVStream *st=fmt->streams[idx];
+    tags(e,job,cls,st->metadata,0);
     dec=avcodec_alloc_context3(codec);
     if(!dec){err=AVERROR(ENOMEM);goto done;}
     if((err=avcodec_parameters_to_context(dec,st->codecpar))<0)goto done;
@@ -120,8 +161,14 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
     jstring name=(*e)->NewStringUTF(e,codec->name);
     int rate=(*e)->CallIntMethod(e,job,open,name,a.channels,dec->sample_rate,dec->bits_per_raw_sample,(jlong)ms,art);
     if((*e)->ExceptionCheck(e)||!rate){err=AVERROR_EXIT;goto done;}
+    int dop=rate==INT_MAX;
+    int pcm=(*e)->GetIntField(e,job,(*e)->GetFieldID(e,cls,"pcmBits","I"));
+    a.packed=pcm==24&&!dop;
+    jmethodID dsd=(*e)->GetMethodID(e,cls,"dsd","(Ljava/nio/ByteBuffer;IZZ)I");
+    if(dop)rate=dec->sample_rate/2;
     a.bytes=rate>0?4:2;
-    err=swr_alloc_set_opts2(&a.swr,&layout,rate>0?AV_SAMPLE_FMT_FLT:AV_SAMPLE_FMT_S16,abs(rate),
+    enum AVSampleFormat out_fmt=pcm>=24?AV_SAMPLE_FMT_S32:(rate>0?AV_SAMPLE_FMT_FLT:AV_SAMPLE_FMT_S16);
+    err=swr_alloc_set_opts2(&a.swr,&layout,out_fmt,abs(rate),
                &dec->ch_layout,dec->sample_fmt,dec->sample_rate,0,NULL);
     if(err<0)goto done;
     if(dec->sample_rate>abs(rate))av_opt_set_int(a.swr,"filter_size",64,0);
@@ -138,6 +185,14 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
             int64_t ts=av_rescale_q(pos,(AVRational){1,1000},st->time_base);
             // Uncompressed DFF is byte-interleaved. DSF uses one planar block per channel.
             // Seek to a whole block instead of building a packet index over SMB.
+            if(raw_dsd && audio_start<0){
+                while((err=av_read_frame(fmt,pkt))>=0){
+                    if(pkt->stream_index==idx)audio_start=pkt->pos;
+                    av_packet_unref(pkt);
+                    if(audio_start>=0)break;
+                }
+                if(err<0)break;
+            }
             int direct=raw_dsd && audio_start>=0;
             int success;
             if(direct){
@@ -152,6 +207,12 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
                 swr_close(a.swr);
                 if((err=swr_init(a.swr))<0)goto done;
                 until=direct?-1:ts;
+                a.skip=0;
+                if(direct){
+                    int block=FFMAX(a.channels,st->codecpar->block_align);
+                    int64_t bytes=av_rescale(pos,(int64_t)a.channels*dec->sample_rate,1000);
+                    a.skip=av_rescale(bytes%block,abs(rate),(int64_t)a.channels*dec->sample_rate);
+                }
             }else pos=-1;
             (*e)->CallVoidMethod(e,job,moved,pos);
             if((*e)->ExceptionCheck(e)){err=AVERROR_EXIT;break;}
@@ -161,6 +222,20 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
         if(err<0&&!end)break;
         if(!end&&pkt->stream_index!=idx){av_packet_unref(pkt);continue;}
         if(!end&&audio_start<0)audio_start=pkt->pos;
+        if(dop){
+            if(end){err=0;break;}
+            int planar=dec->codec_id==AV_CODEC_ID_DSD_MSBF_PLANAR||dec->codec_id==AV_CODEC_ID_DSD_LSBF_PLANAR;
+            int lsb=dec->codec_id==AV_CODEC_ID_DSD_LSBF_PLANAR||dec->codec_id==AV_CODEC_ID_DSD_LSBF;
+            if(!raw_dsd||pkt->size<=0||pkt->size%a.channels){err=AVERROR_INVALIDDATA;break;}
+            jobject bytes=(*e)->NewDirectByteBuffer(e,pkt->data,pkt->size);
+            if(!bytes){err=AVERROR(ENOMEM);break;}
+            int more=(*e)->CallIntMethod(e,job,dsd,bytes,(jint)a.skip,(jboolean)planar,(jboolean)lsb);
+            (*e)->DeleteLocalRef(e,bytes);
+            a.skip=0;
+            av_packet_unref(pkt);
+            if((*e)->ExceptionCheck(e)||!more){err=AVERROR_EXIT;break;}
+            continue;
+        }
         err=avcodec_send_packet(dec,end?NULL:pkt);
         av_packet_unref(pkt);
         if(err<0)break;
@@ -168,8 +243,10 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
             err=avcodec_receive_frame(dec,frame);
             if(err==AVERROR(EAGAIN)||err==AVERROR_EOF)break;
             if(err<0)goto done;
-            if(until>=0 && frame->pts!=AV_NOPTS_VALUE && frame->pts+frame->duration<until){
-                av_frame_unref(frame);continue;
+            if(until>=0 && frame->pts!=AV_NOPTS_VALUE && until>frame->pts){
+                int64_t skip=av_rescale_q(until-frame->pts,st->time_base,(AVRational){1,dec->sample_rate});
+                if(skip>=frame->nb_samples){av_frame_unref(frame);continue;}
+                a.skip=av_rescale(skip,abs(rate),dec->sample_rate);
             }
             until=-1;
             err=send_pcm(&a,frame);

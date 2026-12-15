@@ -196,18 +196,19 @@ public class Main extends Activity {
     }
     void connect(){
         LinearLayout form=line(true);form.setPadding(px(19),px(6),px(19),0);
-        add(form,text("主机 / 共享名 / 文件夹",13,MINT),-1,21,0);
-        EditText host=input(form,"主机/共享名/目录",lib.local()?Library.DEFAULT:lib.address,false);
+        add(form,text("只填 IP 可浏览共享，也可填写完整路径",13,MINT),-1,21,0);
+        EditText host=input(form,"服务器 IP 或 主机/共享名/目录",lib.local()?Library.DEFAULT:lib.address,false);
         EditText user=input(form,"用户名 · 访客留空",lib.login,false);
         EditText pass=input(form,"密码 · 仅在本机加密保存","",true);
-        String saved=prefs.getString("address","").split("/")[0];
+        String saved=Library.server(prefs.getString("address",""));
         if(!saved.isEmpty()&&!prefs.getString("secret","").isEmpty())pass.setHint("同一主机与账号可留空以复用密码");
         add(form,text("建议使用只读账号。密码仅在设备上保存。",12,MUTED),-1,26,0);
         AlertDialog dlg=new AlertDialog.Builder(this).setTitle("连接音乐库").setView(form)
             .setPositiveButton("连接",(d,i)->{
-                String address=host.getText().toString().trim(),login=user.getText().toString().trim(),secret=pass.getText().toString();
+                String address=Library.normalize(host.getText().toString()),login=user.getText().toString().trim(),secret=pass.getText().toString();
+                if(!Library.validServer(Library.server(address))){message("请填写服务器 IP 或主机名");connect();return;}
                 if(secret.isEmpty()&&!login.isEmpty()&&login.equals(prefs.getString("user",""))&&
-                    address.startsWith(saved+"/")&&saved.matches("[a-zA-Z0-9._-]+(:[0-9]+)?")){
+                    Library.server(address).equalsIgnoreCase(saved)){
                     try{secret=Library.crypt(prefs.getString("secret",""),false);}catch(Exception ignored){}
                 }
                 lib=new Library(address,login,secret,local);load("",null);
@@ -236,8 +237,10 @@ public class Main extends Activity {
     }
     void load(String path,String select){
         int seq=++epoch;Library origin=lib;origin.resolver=getContentResolver();loading=true;expand(false);
-        folder.setText(path.isEmpty()?(origin.local()?"本地音乐":origin.address):path.substring(0,path.length()-1));amount.setText("正在读取文件夹…");
-        stamp.setText(origin.local()?"本地音乐":"SMB    /    "+origin.address.split("/")[0]);
+        boolean shares=origin.shares(path);
+        folder.setText(shares?"共享目录":path.isEmpty()?(origin.local()?"本地音乐":origin.address):path.substring(0,path.length()-1));
+        amount.setText(shares?"正在获取共享列表…":"正在读取文件夹…");
+        stamp.setText(origin.local()?"本地音乐":"SMB    /    "+Library.server(origin.address));
         entries.clear();rows.notifyDataSetChanged();
         browser.execute(()->{
             try{
@@ -246,7 +249,8 @@ public class Main extends Activity {
                     if(seq!=epoch||isDestroyed())return;
                     loading=false;dir=path;current=files;entries.addAll(files.items);
                     long tracks=entries.stream().filter(Library::audio).count();
-                    amount.setText(entries.size()==0?(origin.local()&&!origin.tree()?"请放入 Android/data/"+getPackageName()+"/files/Music":"此目录没有可播放的音乐"):
+                    if(shares)amount.setText(entries.isEmpty()?"没有可见的共享，请直接填 主机/共享名":entries.size()+" 个共享    /    请选择一个目录");
+                    else amount.setText(entries.size()==0?(origin.local()&&!origin.tree()?"请放入 Android/data/"+getPackageName()+"/files/Music":"此目录没有可播放的音乐"):
                         (entries.size()-tracks)+" 个文件夹    /    "+tracks+" 首音乐");
                     if(!dir.isEmpty())entries.add(0,"../");
                     rows.notifyDataSetChanged();
@@ -260,7 +264,10 @@ public class Main extends Activity {
                 runOnUiThread(()->{
                     if(seq!=epoch||isDestroyed())return;
                     loading=false;dir=path;
-                    amount.setText("连接失败 · "+(e.getMessage()==null?"请检查共享路径与账号":e.getMessage()));setting.requestFocus();
+                    String why=e.getMessage()==null?"请检查共享路径与账号":e.getMessage();
+                    if(e instanceof jcifs.smb.SmbAuthException)why="请检查账号、密码或共享权限";
+                    else if(shares)why="无法列出共享，请检查连接或填 主机/共享名";
+                    amount.setText("连接失败 · "+why);setting.requestFocus();
                     if(!dir.isEmpty()){entries.add("../");rows.notifyDataSetChanged();}
                 });
             }

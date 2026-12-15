@@ -10,6 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.io.*;
 import jcifs.CIFSContext;
+import jcifs.SmbConstants;
+import jcifs.dcerpc.DcerpcHandle;
+import jcifs.dcerpc.msrpc.MsrpcShareEnum;
 import jcifs.context.BaseContext;
 import jcifs.config.PropertyConfiguration;
 import jcifs.smb.*;
@@ -28,8 +31,45 @@ final class Library {
     private CIFSContext ctx;
     final File sandbox;
     Library(String address,String user,String pass,File sandbox){
-        this.address=address.trim().replace('\\','/').replaceFirst("(?i)^smb://","").replaceAll("/+$","");
+        this.address=normalize(address);
         login=user.trim();this.pass=pass;this.sandbox=sandbox;
+    }
+    static String normalize(String input){
+        String s=input.trim();
+        if(s.startsWith("content://"))return s;
+        return s.replace('\\','/').replaceFirst("(?i)^smb://","").replaceFirst("^/+","")
+            .replaceAll("/{2,}","/").replaceFirst("/+$","");
+    }
+    static String server(String address){return address.split("/",2)[0];}
+    static boolean validServer(String host){
+        if(!host.matches("[A-Za-z0-9_-][A-Za-z0-9_.-]*(:[0-9]{1,5})?"))return false;
+        int colon=host.indexOf(':');
+        if(colon<0)return true;
+        int port=Integer.parseInt(host.substring(colon+1));
+        return port>0&&port<=65535;
+    }
+    boolean shares(String path){
+        return !local()&&path.isEmpty()&&!address.contains("/");
+    }
+    private void checkAddress()throws IOException{
+        if(!validServer(server(address))||address.contains("/../")||address.endsWith("/.."))
+            throw new IOException("请填写服务器 IP 或主机名");
+    }
+    private void listShares(Folder result)throws Exception{
+        checkAddress();
+        // Keep the original authority, including any non-default SMB port.
+        String endpoint="ncacn_np:"+address+"[endpoint=\\PIPE\\srvsvc]";
+        MsrpcShareEnum request=new MsrpcShareEnum(address.split(":",2)[0]);
+        try(DcerpcHandle handle=DcerpcHandle.getHandle(endpoint,context())){
+            handle.sendrecv(request);
+            if(request.retval!=0)throw new SmbException(request.retval,true);
+            for(FileEntry share:request.getEntries()){
+                String name=share.getName();
+                if(share.getType()==SmbConstants.TYPE_SHARE && name!=null&&!name.isEmpty()
+                    &&!name.endsWith("$")&&!name.contains("/")&&!name.contains("\\")
+                    &&!name.equals(".")&&!name.equals(".."))result.items.add(name+"/");
+            }
+        }
     }
     static String crypt(String s,boolean encrypt) throws Exception {
         if(s.isEmpty())return "";
@@ -98,8 +138,7 @@ final class Library {
         return ctx;
     }
     SmbFile smb(String relative) throws Exception{
-        if(!address.matches("[a-zA-Z0-9._-]+(:[0-9]+)?/.+")||address.contains("/../")||address.endsWith("/.."))
-            throw new IOException("请填写 主机/共享名/音乐文件夹");
+        checkAddress();
         return new SmbFile("smb://"+address+"/"+relative,context());
     }
     static String ext(String s){return s.substring(s.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);}
@@ -115,7 +154,8 @@ final class Library {
     }
     Folder list(String dir)throws Exception{
         Folder f=new Folder();
-        if(tree())listTree(dir,f);
+        if(shares(dir))listShares(f);
+        else if(tree())listTree(dir,f);
         else if(local()){
             sandbox.mkdirs();
             File[] files=new File(sandbox,dir).listFiles();

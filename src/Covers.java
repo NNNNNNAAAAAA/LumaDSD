@@ -51,13 +51,16 @@ final class Covers {
         }
         return null;
     }
+    static File cache(Main m,Song s){
+        return new File(m.getCacheDir(),UUID.nameUUIDFromBytes((s.album+"\n"+s.artist).getBytes(StandardCharsets.UTF_8))+".cover");
+    }
     static void load(Main m,Engine job){
         Song s=job.item;
         m.extras.execute(()->{
             byte[] data=null;
             if(!s.art.isEmpty())try{data=job.library.cover(s.dir()+s.art);}catch(Exception ignored){}
             if(data==null&&!s.album.isEmpty()&&!s.artist.isEmpty()&&!job.cancelled){
-                File file=new File(m.getCacheDir(),UUID.nameUUIDFromBytes((s.album+"\n"+s.artist).getBytes(StandardCharsets.UTF_8))+".cover");
+                File file=cache(m,s);
                 try{
                     if(file.isFile())data=java.nio.file.Files.readAllBytes(file.toPath());
                     else if(m.prefs.getBoolean("covers",false)){
@@ -67,7 +70,10 @@ final class Covers {
                 }catch(Exception ignored){}
             }
             byte[] art=data;
-            if(art!=null)m.post(job,()->m.sleeve.cover(art));
+            if(art!=null){
+                m.shelf.thumbs.save(s,!s.art.isEmpty(),art);
+                m.post(job,()->{m.sleeve.cover(art);if(Main.PHONE&&m.sleeve.bitmap!=null)m.miniCover.setImageBitmap(m.sleeve.bitmap);});
+            }
         });
     }
     static void toggle(Main m){

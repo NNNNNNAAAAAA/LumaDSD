@@ -191,40 +191,31 @@ final class Lyrics {
         }
         display(job,v,"","暂无歌词",0);
     }
+    void toggleOnline(){
+        if(prefs.getBoolean("online",false)){
+            prefs.edit().putBoolean("online",false).apply();m.message("已关闭自动匹配");return;
+        }
+        new AlertDialog.Builder(m).setTitle("允许在线匹配？")
+            .setMessage("缺少本地和内嵌歌词时，将歌名和歌手发送至 LRCLIB。服务会看到网络地址。歌词缓存在本机，可随时关闭。")
+            .setNegativeButton("取消",null).setPositiveButton("允许",(d,k)->{
+                prefs.edit().putBoolean("online",true).apply();if(m.song!=null)load(m.song);
+            }).show();
+    }
     void settings(){
         Engine job=m.song;
-        boolean online=prefs.getBoolean("online",false);
-        m.shelf.select("歌词",new String[]{"在线自动匹配  ·  "+(online?"开":"关"),"手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
-            "重置偏移","字体大小","高亮颜色","繁简转换","清除这首的缓存并重新匹配"},i->{
+        if(job==null){m.settings(true);return;}
+        m.shelf.select("本首歌词",new String[]{"手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
+            "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置"},i->{
+            if(i==5){m.settings(true);return;}
+            if(m.song!=job){m.message("曲目已切换，请重新打开");return;}
             if(i==0){
-                if(online){prefs.edit().putBoolean("online",false).apply();m.message("已关闭自动匹配");}
-                else new AlertDialog.Builder(m).setTitle("允许在线匹配？")
-                    .setMessage("缺少本地和内嵌歌词时，将歌名和歌手发送至 LRCLIB。服务会看到网络地址。歌词缓存在本机，可随时关闭。")
-                    .setNegativeButton("取消",null).setPositiveButton("允许",(d,k)->{
-                        prefs.edit().putBoolean("online",true).apply();if(m.song!=null)load(m.song);
-                    }).show();
-                return;
-            }
-            if(i==5){m.shelf.select("字体大小",new String[]{"小","标准","大","特大"},k->{
-                prefs.edit().putInt("lyricSize",(Main.PHONE?14:19)+3*k).apply();rows.notifyDataSetChanged();
-            });return;}
-            if(i==6){m.shelf.select("高亮颜色",new String[]{"暖橙","薄荷","象牙白"},k->{
-                prefs.edit().putInt("lyricColor",new int[]{Main.PEACH,Main.MINT,Main.PAPER}[k]).apply();rows.notifyDataSetChanged();
-            });return;}
-            if(i==7){
-                if(Build.VERSION.SDK_INT<29){m.message("繁简转换需要 Android 10 以上");return;}
-                m.shelf.select("繁简转换",new String[]{"原文","简体","繁體"},k->{
-                    prefs.edit().putInt("script",k).apply();if(m.song!=null)load(m.song);
-                });return;
-            }
-            if(job==null){m.message("请先播放一首歌曲");return;}
-            if(i==1){
                 m.shelf.input("将搜索词发送至 LRCLIB","歌名和歌手",q->{
+                    if(m.song!=job)return;
                     int v=++version;m.message("正在搜索歌词…");m.extras.execute(()->search(job,v,q));
                 });return;
             }
-            if(i==8){cache(job.item).delete();load(job);return;}
-            delta=i==4?0:delta+(i==2?200:-200);prefs.edit().putLong(key,delta).apply();refreshLabel();
+            if(i==4){cache(job.item).delete();load(job);return;}
+            delta=i==3?0:delta+(i==1?200:-200);prefs.edit().putLong(key,delta).apply();refreshLabel();
             m.message("歌词偏移 "+delta+" ms");
         });
     }

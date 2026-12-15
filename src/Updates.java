@@ -83,16 +83,6 @@ final class Updates {
         try{return ui.getPackageManager().getPackageInfo(ui.getPackageName(),0).versionName;}
         catch(Exception e){throw new IllegalStateException(e);}
     }
-    void menu(){
-        boolean enabled=ui.prefs.getBoolean("autoCheck",true);
-        new AlertDialog.Builder(ui).setTitle("Luma  "+current()+"  ·  "+Variant.NAME)
-            .setMessage("启动时每天最多自动检查一次 GitHub Releases。仅请求公开版本信息，不上传曲目或共享账号。下载前会先询问你。")
-            .setNegativeButton("返回",null)
-            .setNeutralButton(enabled?"关闭自动检查":"开启自动检查",(d,i)->{
-                ui.prefs.edit().putBoolean("autoCheck",!enabled).apply();
-                ui.message(enabled?"自动检查已关闭":"自动检查已开启");
-            }).setPositiveButton("立即检查",(d,i)->check(true)).show();
-    }
     void check(boolean manual){
         long now=System.currentTimeMillis();
         if(busy){if(manual)ui.message("正在检查或下载更新");return;}

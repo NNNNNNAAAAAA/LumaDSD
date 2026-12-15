@@ -121,6 +121,16 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
     if(err<0)goto done;
     tags(e,job,cls,fmt->metadata,probe);
     if(probe){
+        for(unsigned i=0;i<fmt->nb_streams;i++){
+            AVPacket *p=&fmt->streams[i]->attached_pic;
+            if(p->size<=0||p->size>6*1024*1024)continue;
+            jbyteArray image=(*e)->NewByteArray(e,p->size);
+            if(image){
+                (*e)->SetByteArrayRegion(e,image,0,p->size,(const jbyte*)p->data);
+                (*e)->SetObjectField(e,job,(*e)->GetFieldID(e,cls,"picture","[B"),image);
+            }
+            break;
+        }
         for(unsigned i=0;i<fmt->nb_streams;i++)
             if(fmt->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO)
                 tags(e,job,cls,fmt->streams[i]->metadata,1);

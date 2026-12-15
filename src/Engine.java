@@ -16,6 +16,7 @@ final class Engine implements Runnable {
     final String path;
     final int route;
     private Library.Input src;
+    private byte[] picture;
     volatile AudioTrack track;
     volatile boolean cancelled,paused;
     private final AtomicLong request=new AtomicLong(-1);
@@ -50,7 +51,10 @@ final class Engine implements Runnable {
     static boolean probe(Main m,Library lib,Song s){
         Engine job=new Engine(m,lib,s);
         try(Library.Input input=lib.new Input(s.path)){
-            job.src=input;return job.stream(input.size,true)==null&&job.error==null;
+            job.src=input;
+            boolean ok=job.stream(input.size,true)==null&&job.error==null;
+            if(ok&&job.picture!=null)m.shelf.thumbs.save(s,false,job.picture);
+            return ok;
         }catch(Exception|LinkageError ignored){return false;}
     }
     void tag(int key,byte[] raw){

@@ -2,9 +2,8 @@ package net.lumadsd.tv;
 
 import android.app.*;
 import android.content.*;
-import android.database.DatabaseUtils;
 import android.os.*;
-import android.view.*;
+import android.view.View;
 import android.widget.*;
 import java.util.*;
 import java.io.*;
@@ -25,12 +24,12 @@ final class Shelf {
     long deadline;
     final Runnable alarm;
     Shelf(Main m){
-        this.m=m;db=new Index(m);
+        this.m=m;db=new Index(m);thumbs=new Thumbnails(m);
         downloads=new File(m.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),"Offline");
         alarm=()->{deadline=0;if(m.song!=null)m.pause(true);m.message("定时播放已暂停");};
     }
     void close(){
-        closed=stop=stopCopy=true;
+        closed=stop=stopCopy=true;thumbs.close();
         scanner.shutdownNow();transfer.shutdownNow();serial.shutdown();m.timer.removeCallbacks(alarm);
     }
     void post(Runnable r){m.runOnUiThread(()->{if(!closed)r.run();});}
@@ -90,50 +89,36 @@ final class Shelf {
         new AlertDialog.Builder(m).setTitle(title).setView(l).setNegativeButton("取消",null)
             .setPositiveButton("确定",(d,i)->{String v=t.getText().toString().trim();if(!v.isEmpty())action.accept(v);}).show();
     }
+    final Thumbnails thumbs;
+    CollectionPage page;
     void menu(){
-        String count=Long.toString(DatabaseUtils.longForQuery(db.db(),"SELECT count(*) FROM "+Index.VISIBLE,null));
-        String timer=deadline==0?"定时停止":"定时停止  ·  剩余 "+Math.max(1,(deadline-SystemClock.uptimeMillis())/60000)+" 分钟";
-        select("曲库  ·  "+count+" 首",new String[]{"搜索歌曲、歌手、专辑","全部歌曲","歌手","专辑","流派","收藏","我的歌单","最近播放",
-            saving.isEmpty()?"离线下载":"正在下载  ·  "+saving,scanning.isEmpty()?"扫描音乐库":"正在扫描  ·  "+scanning,"当前歌曲与歌词",timer,"音频输出与链路","在线封面匹配  ·  "+(m.prefs.getBoolean("covers",false)?"开":"关"),"按音乐库查看"},i->{
-            switch(i){
-                case 0:input("全库搜索","歌名、歌手、专辑、路径",q->{
-                    String a="%"+q+"%";
-                    show(q,db.query("WHERE title LIKE ? OR artist LIKE ? OR album LIKE ? OR path LIKE ?"+Index.ORDER,a,a,a,a),null);
-                });break;
-                case 1:show("全部歌曲",db.query(Index.ORDER),null);break;
-                case 2:category("歌手","artist");break;
-                case 3:category("专辑","album");break;
-                case 4:category("流派","genre");break;
-                case 5:show("收藏",db.list(Index.FAV),Index.FAV);break;
-                case 6:playlists(null);break;
-                case 7:show("最近播放",db.list(Index.REC),Index.REC);break;
-                case 8:offline();break;
-                case 9:scanMenu();break;
-                case 10:current();break;
-                case 11:timer();break;
-                case 12:Route.menu(m);break;
-                case 13:Covers.toggle(m);break;
-                case 14:byLibrary();break;
-            }
-        });
+        if(browsing()&&page.inQueue())page.backFromQueue();
+        openPage();
     }
-    void byLibrary(){
-        ArrayList<Entry> groups=new ArrayList<>();
-        for(Entry e:m.catalog.entries)if(!e.shortcut())groups.add(e);
-        select("按音乐库查看",groups.stream().map(e->e.name).toArray(String[]::new),i->{
-            Entry g=groups.get(i);
-            ArrayList<Entry> roots=m.catalog.folders(g);roots.add(g);
-            String[] ids=roots.stream().map(e->e.id).toArray(String[]::new);
-            String args=String.join(",",Collections.nCopies(ids.length,"?"));
-            show(g.name,db.query("WHERE lib IN ("+args+")"+Index.ORDER,ids),null);
-        });
+    void queuePage(){
+        boolean fromLibrary=browsing();
+        boolean fromPlayer=(Main.PHONE?m.playerPanel:m.lyrics.panel).getVisibility()==View.VISIBLE;
+        openPage();
+        page.showQueue(fromLibrary,fromPlayer);
     }
-    void category(String label,String col){
-        String[] values=db.words("SELECT DISTINCT "+col+" FROM "+Index.VISIBLE+" ORDER BY "+col+" COLLATE NOCASE");
-        String[] display=values.clone();
-        if(display.length>0&&display[0].isEmpty())display[0]="未标注";
-        select(label,display,i->show(display[i],db.query("WHERE "+col+"=?"+Index.ORDER,values[i]),null));
+    private void openPage(){
+        if(page==null){
+            page=new CollectionPage(m);
+            m.libraryPanel.addView(page,0,new LinearLayout.LayoutParams(-1,0,1));
+        }
+        m.filesPanel.setVisibility(View.GONE);
+        page.setVisibility(View.VISIBLE);
+        m.expand(false);
+        page.refresh(true);
     }
+    boolean browsing(){return page!=null&&page.getVisibility()==View.VISIBLE;}
+    void dismissMenu(){
+        if(!browsing())return;
+        if(page.inQueue())page.backFromQueue();
+        page.hideSearch();page.setVisibility(View.GONE);m.filesPanel.setVisibility(View.VISIBLE);
+        if(!Main.PHONE)m.list.requestFocus();
+    }
+    void changed(){if(browsing())page.refresh(false);}
     void timer(){
         int[] values={15,30,45,60,90,0};
         select("定时暂停",new String[]{"15 分钟","30 分钟","45 分钟","60 分钟","90 分钟","取消定时"},i->{
@@ -143,45 +128,32 @@ final class Shelf {
         });
     }
     void current(){
-        if(m.queue.isEmpty()){m.lyrics.settings();return;}
+        if(m.queue.isEmpty()){m.message("请先选择一首歌曲");return;}
         actions(m.queue.get(m.index),null);
-    }
-    void show(String title,ArrayList<Song> songs,String list){
-        if(songs.isEmpty()){m.message("暂无歌曲，可在曲库中选择扫描音乐库");return;}
-        String[] rows=new String[songs.size()];
-        for(int i=0;i<rows.length;i++)rows[i]=songs.get(i).label();
-        AlertDialog dlg=new AlertDialog.Builder(m).setTitle(title+"  ·  "+rows.length)
-            .setItems(rows,(d,i)->m.play(songs,i)).setNegativeButton("返回",null)
-            .setNeutralButton("随机播放",(d,i)->{Collections.shuffle(songs);m.play(songs,0);}).create();
-        dlg.show();
-        dlg.getListView().setOnItemLongClickListener((v,row,i,id)->{dlg.dismiss();actions(songs.get(i),list);return true;});
     }
     void actions(Song s,String list){
         boolean fav=db.has(Index.FAV,s);
         boolean playing=m.song!=null&&m.song.item.key().equals(s.key());
-        ArrayList<String> labels=new ArrayList<>(Arrays.asList(fav?"取消收藏":"加入收藏","添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词","定时停止","音频链路",s.id.equals(Index.OFF)?"移除离线副本":"下载到本机"));
+        ArrayList<String> labels=new ArrayList<>(Arrays.asList(fav?"取消收藏":"加入收藏","添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",s.id.equals(Index.OFF)?"移除离线副本":"下载到本机"));
         if(list!=null)labels.add("从当前列表移除");
         select(s.title,labels.toArray(new String[0]),i->{
             switch(i){
-                case 0:if(fav)db.unlink(Index.FAV,s);else db.add(Index.FAV,s);m.message(fav?"已取消收藏":"已收藏");break;
+                case 0:if(fav)db.unlink(Index.FAV,s);else db.add(Index.FAV,s);m.message(fav?"已取消收藏":"已收藏");changed();break;
                 case 1:playlists(s);break;
-                case 2:if(playing)m.lyrics.settings();else m.play(new ArrayList<>(Collections.singletonList(s)),0);break;
-                case 3:timer();break;
-                case 4:Route.menu(m);break;
-                case 5:if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
-                case 6:db.unlink(list,s);m.message("已移除");break;
+                case 2:if(playing)m.lyrics.settings();else {m.play(new ArrayList<>(Collections.singletonList(s)),0);m.expand(true);}break;
+                case 3:if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
+                case 4:db.unlink(list,s);m.message("已移除");changed();break;
             }
         });
     }
     void playlists(Song song){
         ArrayList<String> names=new ArrayList<>(Arrays.asList(db.words("SELECT DISTINCT name FROM lists WHERE name LIKE 'p:%' ORDER BY name")));
-        String[] display=new String[names.size()+(song==null?0:1)];
+        String[] display=new String[names.size()+1];
         for(int i=0;i<names.size();i++)display[i]=names.get(i).substring(2);
-        if(song!=null)display[names.size()]="＋ 新建歌单";
+        display[names.size()]="＋ 新建歌单";
         select("我的歌单",display,i->{
-            if(song==null)show(display[i],db.list(names.get(i)),names.get(i));
-            else if(i==names.size())input("创建歌单","歌单名称",v->{db.add("p:"+v,song);m.message("已添加到 "+v);});
-            else {db.add(names.get(i),song);m.message("已添加到 "+display[i]);}
+            if(i==names.size())input("创建歌单","歌单名称",v->{db.add("p:"+v,song);m.message("已添加到 "+v);changed();});
+            else {db.add(names.get(i),song);m.message("已添加到 "+display[i]);changed();}
         });
     }
     void scanMenu(){
@@ -199,13 +171,8 @@ final class Shelf {
             if(roots.stream().anyMatch(e->!e.local()&&!e.address.contains("/"))){
                 m.message("请进入共享文件夹，先将音乐目录添加到库中");return;
             }
-            CheckBox box=new CheckBox(m);box.setText("每次启动自动扫描这些目录");
-            box.setChecked(roots.stream().allMatch(e->m.prefs.getBoolean("scan."+e.id,false)));
             new AlertDialog.Builder(m).setTitle(g.name).setMessage("递归读取 "+roots.size()+" 个目录的音乐标签和 CUE。只在本机建立索引，大型音乐库可能耗时较长。")
-                .setView(box).setNegativeButton("取消",null).setPositiveButton("开始扫描",(d,n)->{
-                    for(Entry e:roots)m.prefs.edit().putBoolean("scan."+e.id,box.isChecked()).apply();
-                    scan(roots,true);
-                }).show();
+                .setNegativeButton("取消",null).setPositiveButton("开始扫描",(d,n)->scan(roots,true)).show();
         });
     }
     void scan(ArrayList<Entry> roots,boolean manual){
@@ -229,13 +196,15 @@ final class Shelf {
                         scanning=e.name+"  ·  "+count+" 首";
                         Library.Folder f;
                         try{f=lib.list(dir,true);}catch(Exception ex){errors++;continue;}
+                        if(f.art!=null)thumbs.directory(lib,f.song(e.id,dir,"folder"));
                         Set<String> split=new HashSet<>();
                         for(String cue:f.cues){
                             if(stop||obsolete.contains(e.id))break;
                             try{
                                 for(Song s:lib.cue(e.id,dir,f,cue,m.prefs)){
                                     if(stop||obsolete.contains(e.id))break;
-                                    split.add(s.file());db.put(s,stamp);count++;
+                                    if(split.add(s.file())&&s.art.isEmpty())Engine.probe(m,lib,s);
+                                    db.put(s,stamp);count++;
                                 }
                             }catch(Exception ex){errors++;}
                         }
@@ -248,6 +217,7 @@ final class Shelf {
                             if(!Library.audio(name)||split.contains(name))continue;
                             Song s=f.song(e.id,dir,name);
                             String fingerprint=f.versions.get(name);
+                            if(fingerprint!=null)fingerprint="art1/"+fingerprint;
                             if(db.unchanged(s,stamp,fingerprint)){count++;continue;}
                             if(!Engine.probe(m,lib,s))fingerprint=null;
                             if(stop||obsolete.contains(e.id))break;
@@ -262,7 +232,7 @@ final class Shelf {
                 }
                 if(manual||errors>0)info((stop?"已停止":"扫描完成")+"  ·  "+count+" 首"+(errors>0?"  ·  "+errors+" 项无法读取":""));
             }catch(RuntimeException ex){info("扫描中断，请检查设备存储");}
-            finally{scanning="";}
+            finally{scanning="";post(this::changed);}
         });
     }
     void offline(){
@@ -271,7 +241,7 @@ final class Shelf {
                 .setPositiveButton("查看已下载",(d,i)->copies()).setNegativeButton("取消下载",(d,i)->stopCopy=true).show();
         }else copies();
     }
-    void copies(){show("离线下载",db.query("WHERE lib=?"+Index.ORDER,Index.OFF),null);}
+    void copies(){menu();page.downloads();}
     void download(Song s){
         if(!saving.isEmpty()){m.message("请等待当前下载完成");return;}
         Library l=source(s.id);
@@ -307,12 +277,25 @@ final class Shelf {
                 saved.title=s.title;saved.artist=s.artist;saved.album=s.album;saved.genre=s.genre;
                 saved.from=s.from;saved.to=s.to;saved.cue=s.cue;
                 if(!s.cue)Engine.probe(m,new Library("local","","",downloads),saved);
-                if(copySide(lib,s.dir(),s.art,new File(dir,"cover.jpg")))saved.art="cover.jpg";
+                File cover=new File(dir,"cover.jpg");
+                if(copySide(lib,s.dir(),s.art,cover)||copyCache(Covers.cache(m,s),cover)){
+                    saved.art="cover.jpg";thumbs.directory(new Library("local","","",downloads),saved);
+                }
                 if(copySide(lib,s.dir(),s.lrc,new File(dir,"audio.lrc")))saved.lrc="audio.lrc";
+                File before=m.lyrics.cache(s),after=m.lyrics.cache(saved);
+                if(copyCache(before,after)&&m.prefs.getBoolean("manual."+before.getName(),false))
+                    m.prefs.edit().putBoolean("manual."+after.getName(),true).apply();
                 db.put(saved,1);info("下载完成，已加入离线下载");
             }catch(Exception ex){info(stopCopy?"已取消下载":"下载失败，请检查连接和剩余空间");}
-            finally{part.delete();saving="";}
+            finally{part.delete();saving="";post(this::changed);}
         });
+    }
+    boolean copyCache(File from,File to){
+        if(!from.isFile()||from.equals(to))return false;
+        try{
+            java.nio.file.Files.copy(from.toPath(),to.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        }catch(IOException ignored){return false;}
     }
     boolean copySide(Library lib,String path,String name,File dest){
         if(name.isEmpty())return false;
@@ -330,8 +313,10 @@ final class Shelf {
                 File audio=new File(downloads,s.path),dir=audio.getParentFile();
                 if(audio.isFile()&&!audio.delete()){m.message("无法删除副本");return;}
                 new File(dir,"cover.jpg").delete();new File(dir,"audio.lrc").delete();dir.delete();
+                File cached=m.lyrics.cache(s);cached.delete();
+                m.prefs.edit().remove("manual."+cached.getName()).remove("offset."+cached.getName()).apply();
                 db.db().delete("music","k=?",new String[]{s.key()});db.db().delete("lists","k=?",new String[]{s.key()});
-                m.message("已删除离线副本");
+                m.message("已删除离线副本");changed();
             }).show();
     }
 }

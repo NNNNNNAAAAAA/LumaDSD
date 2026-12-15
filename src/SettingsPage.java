@@ -1,0 +1,96 @@
+package net.lumadsd.tv;
+
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
+import android.os.*;
+import android.view.View;
+import android.widget.LinearLayout;
+import java.util.ArrayList;
+import net.lumadsd.tv.Catalog.Entry;
+
+final class SettingsPage extends MenuPage {
+    private static final String[] SIZES={"小","标准","大","特大"};
+    private static final String[] COLORS={"暖橙","薄荷","象牙白"};
+    private static final int[] INKS={Main.PEACH,Main.MINT,Main.PAPER};
+    private static final String[] SCRIPTS={"原文","简体","繁體"};
+    private final View lyricsStart;
+    private final int base=Main.PHONE?14:19;
+
+    SettingsPage(Main m){
+        super(m,"设置","LUMA  ·  "+m.updates.current());
+        LinearLayout playback=group(left,"播放与音频");
+        link(playback,"输出方式",()->Route.modes[m.route],()->Route.choose(m));
+        link(playback,"音频链路",()->m.song==null?"未播放":"查看详情",()->Route.menu(m));
+        link(playback,"定时暂停",this::remaining,m.shelf::timer);
+
+        LinearLayout lyrics=group(right,"歌词");
+        lyricsStart=link(lyrics,"字体大小",()->SIZES[size()],()->choose("字体大小",SIZES,size(),i->{
+            m.prefs.edit().putInt("lyricSize",base+3*i).apply();m.lyrics.rows.notifyDataSetChanged();
+        }));
+        link(lyrics,"高亮颜色",()->COLORS[color()],()->choose("高亮颜色",COLORS,color(),i->{
+            m.prefs.edit().putInt("lyricColor",INKS[i]).apply();m.lyrics.rows.notifyDataSetChanged();
+        }));
+        if(Build.VERSION.SDK_INT>=29){
+            link(lyrics,"繁简转换",()->SCRIPTS[script()],()->choose("繁简转换",SCRIPTS,script(),i->{
+                m.prefs.edit().putInt("script",i).apply();if(m.song!=null)m.lyrics.load(m.song);
+            }));
+        }
+        toggle(lyrics,"在线匹配歌词","online",false,m.lyrics::toggleOnline);
+
+        LinearLayout library=group(left,"音乐库");
+        link(library,"启动时自动扫描",this::autoSummary,this::autoScan);
+        toggle(library,"在线匹配专辑封面","covers",false,()->Covers.toggle(m));
+
+        LinearLayout app=group(right,"软件更新");
+        toggle(app,"自动检查更新","autoCheck",true,()->{
+            boolean enabled=!m.prefs.getBoolean("autoCheck",true);
+            m.prefs.edit().putBoolean("autoCheck",enabled).apply();
+            m.message(enabled?"启动时每天最多检查一次":"自动检查已关闭");
+        });
+        link(app,"立即检查更新",()->"GitHub",()->m.updates.check(true));
+    }
+    void open(boolean lyricsFirst){super.open(lyricsFirst?lyricsStart:null);}
+    private int size(){return Math.max(0,Math.min(3,(m.prefs.getInt("lyricSize",base+3)-base)/3));}
+    private int color(){
+        int ink=m.prefs.getInt("lyricColor",Main.PEACH);
+        for(int i=0;i<INKS.length;i++)if(ink==INKS[i])return i;
+        return 0;
+    }
+    private int script(){return Math.max(0,Math.min(2,m.prefs.getInt("script",0)));}
+    private void choose(String label,String[] values,int selected,java.util.function.IntConsumer apply){
+        new AlertDialog.Builder(m).setTitle(label).setSingleChoiceItems(values,selected,(d,i)->{
+            apply.accept(i);d.dismiss();
+        }).setNegativeButton("取消",null).show();
+    }
+    private String remaining(){
+        long left=m.shelf.deadline-SystemClock.uptimeMillis();
+        return left<=0?"关闭":"剩余 "+((left+59999)/60000)+" 分钟";
+    }
+    private String autoSummary(){
+        int n=0;
+        for(Entry e:m.catalog.entries)if(m.prefs.getBoolean("scan."+e.id,false))n++;
+        return n==0?"关闭":n+" 个目录";
+    }
+    private void autoScan(){
+        ArrayList<Entry> entries=new ArrayList<>();
+        for(Entry e:m.catalog.entries){
+            if(e.groupOnly()||(!e.local()&&!e.address.contains("/")))continue;
+            if(!e.shortcut()&&!m.catalog.folders(e).isEmpty()&&!m.prefs.getBoolean("scan."+e.id,false))continue;
+            entries.add(e);
+        }
+        if(entries.isEmpty()){m.message("请先在「音乐源」中添加具体的音乐目录");return;}
+        String[] names=new String[entries.size()];boolean[] checked=new boolean[entries.size()];
+        for(int i=0;i<entries.size();i++){
+            Entry e=entries.get(i);
+            names[i]=e.shortcut()?m.catalog.owner(e).name+" / "+e.name:e.name;
+            checked[i]=m.prefs.getBoolean("scan."+e.id,false);
+        }
+        new AlertDialog.Builder(m).setTitle("启动时自动扫描的目录")
+            .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
+            .setNegativeButton("取消",null).setPositiveButton("保存",(d,i)->{
+                SharedPreferences.Editor edit=m.prefs.edit();
+                for(int j=0;j<entries.size();j++)edit.putBoolean("scan."+entries.get(j).id,checked[j]);
+                edit.apply();
+            }).show();
+    }
+}

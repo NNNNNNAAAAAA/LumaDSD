@@ -51,7 +51,8 @@ final class LibraryMenu {
     }
     void open(){
         LinearLayout panel=form();
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle("我的音乐库").setView(scroll(panel))
+        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle("音乐源").setView(scroll(panel))
+            .setNeutralButton("扫描音乐库",(d,i)->ui.shelf.scanMenu())
             .setNegativeButton("关闭",null).create();
         LinearLayout tools=ui.line(false);ui.add(panel,tools,-1,46,0);
         ui.add(tools,ui.button("＋ SMB 音乐库",()->{dlg.dismiss();edit(null);}),0,-1,1);
@@ -92,7 +93,7 @@ final class LibraryMenu {
         ui.gap(panel,10);
         ui.add(panel,ui.text("已添加的目录  ·  "+items.size(),13,Main.MINT),-1,26,0);
         if(items.isEmpty()){
-            TextView note=ui.text("请先浏览音乐目录，再点「音乐库」里的「将当前目录添加到音乐库」。",14,Main.MUTED);
+            TextView note=ui.text("请先浏览音乐目录，再点「音乐源」里的「将当前目录添加到音乐库」。",14,Main.MUTED);
             note.setSingleLine(false);ui.add(panel,note,-1,-2,0);
         }
         for(Entry item:items){

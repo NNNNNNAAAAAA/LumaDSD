@@ -20,7 +20,9 @@ public class Main extends Activity {
     static final boolean PHONE=Variant.PHONE;
     boolean resumed;
     Updates updates;
-    LinearLayout libraryPanel,playerPanel,mini,background;
+    SettingsPage settingsPage;
+    LinearLayout libraryPanel,filesPanel,playerPanel,mini,background;
+    ImageView miniCover;
     TextView lyricMode;
     boolean immersive;
     TextView miniTitle,miniPlay,miniDetail;
@@ -97,15 +99,10 @@ public class Main extends Activity {
         add(header,mark,38,38,0);gap(header,8);
         TextView brand=text("L U M A",20,PAPER);brand.setTypeface(Typeface.DEFAULT_BOLD);add(header,brand,PHONE?76:94,-1,0);
         stamp=text("音乐库",14,MUTED);if(!PHONE)add(header,stamp,0,-1,1);else add(header,new Space(this),0,1,1);
-        add(header,button("更新",updates::menu),PHONE?43:58,PHONE?40:34,0);gap(header,6);
-        add(header,button("曲库",shelf::menu),PHONE?46:62,PHONE?40:34,0);gap(header,6);
-        if(!PHONE){
-        add(header,button("歌词",()->expand(lyrics.panel.getVisibility()!=View.VISIBLE)),62,34,0);gap(header,8);
-        add(header,button("歌曲选项",shelf::current),82,34,0);gap(header,8);
-        add(header,button("播放队列",this::showQueue),88,34,0);gap(header,9);
-        add(header,button("根目录",()->load("",null)),78,34,0);gap(header,9);
-        }else{add(header,button("队列",this::showQueue),46,40,0);gap(header,7);}
-        setting=button("音乐库",this::connect);add(header,setting,PHONE?64:88,PHONE?40:34,0);
+        add(header,button("曲库",shelf::menu),PHONE?46:68,PHONE?40:34,0);gap(header,7);
+        setting=button("音乐源",this::connect);add(header,setting,PHONE?64:82,PHONE?40:34,0);gap(header,7);
+        add(header,button(PHONE?"队列":"播放队列",this::showQueue),PHONE?46:92,PHONE?40:34,0);gap(header,7);
+        add(header,button("设置",()->settings(false)),PHONE?46:68,PHONE?40:34,0);
         gap(root,16);
         LinearLayout body=line(PHONE);add(root,body,-1,0,1);
         LinearLayout left=playerPanel=line(true);
@@ -125,7 +122,7 @@ public class Main extends Activity {
         }else{
             left.setGravity(Gravity.TOP);add(body,left,338,-1,0);gap(body,40);
         }
-        sleeve=new Sleeve(this);add(left,sleeve,PHONE?258:320,PHONE?169:210,0);gap(left,PHONE?5:12);
+        sleeve=new Sleeve(this);add(left,sleeve,PHONE?258:320,PHONE?169:183,0);gap(left,PHONE?5:8);
         sleeve.setOnClickListener(v->{if(PHONE)lyricSpace(lyrics.panel.getVisibility()!=View.VISIBLE);else expand(true);});
         status=text("等待选曲",13,MINT);add(left,status,-1,21,0);
         title=text("选择一首音乐",21,PAPER);title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -154,15 +151,29 @@ public class Main extends Activity {
         add(controls,button("下一首",()->step(1)),72,-1,0);gap(controls,7);
         mode=button("顺序",()->{repeat=(repeat+1)%4;mode.setText(new String[]{"顺序","循环","单曲","随机"}[repeat]);});add(controls,mode,0,-1,1);
         if(PHONE)gap(left,4);
-        LinearLayout right=libraryPanel=line(true);right.setGravity(Gravity.TOP);
+        else{
+            gap(left,8);
+            LinearLayout options=line(false);add(left,options,-1,35,0);
+            add(options,button("歌词",()->expand(lyrics.panel.getVisibility()!=View.VISIBLE)),0,-1,1);
+            gap(options,7);add(options,button("歌曲选项",shelf::current),0,-1,1);
+            gap(options,7);add(options,button("音频链路",()->Route.menu(this)),0,-1,1);
+        }
+        libraryPanel=line(true);
+        LinearLayout right=filesPanel=line(true);right.setGravity(Gravity.TOP);
+        add(libraryPanel,right,-1,0,1);
         if(PHONE){
-            add(body,right,-1,0,1);
+            add(body,libraryPanel,-1,0,1);
             LinearLayout nav=line(false);add(right,nav,-1,44,0);
             add(nav,button("上一级",()->{if(!atRoot())up();else connect();}),72,40,0);gap(nav,7);
             add(nav,button("根目录",()->load("",null)),72,40,0);gap(nav,10);
             add(nav,stamp,0,40,1);gap(right,10);
-        }else {add(body,right,0,-1,1);add(body,lyrics.panel,0,-1,1);lyrics.panel.setVisibility(View.GONE);}
-        folder=text("音乐库",23,PAPER);folder.setTypeface(Typeface.DEFAULT_BOLD);folder.setEllipsize(TextUtils.TruncateAt.START);add(right,folder,-1,32,0);
+        }else {add(body,libraryPanel,0,-1,1);add(body,lyrics.panel,0,-1,1);lyrics.panel.setVisibility(View.GONE);}
+        folder=text("音乐库",23,PAPER);folder.setTypeface(Typeface.DEFAULT_BOLD);folder.setEllipsize(TextUtils.TruncateAt.START);
+        if(PHONE)add(right,folder,-1,32,0);
+        else{
+            LinearLayout path=line(false);add(right,path,-1,36,0);
+            add(path,folder,0,-1,1);gap(path,12);add(path,button("根目录",()->load("",null)),78,34,0);
+        }
         amount=text("添加网络共享开始播放",13,MUTED);add(right,amount,-1,27,0);gap(right,7);
         list=new ListView(this);list.setAdapter(rows);list.setDivider(new ColorDrawable(0x00000000));list.setDividerHeight(px(3));
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));list.setVerticalScrollBarEnabled(false);
@@ -179,14 +190,17 @@ public class Main extends Activity {
         list.setOnFocusChangeListener((v,f)->repaint());add(right,list,-1,0,1);
         if(PHONE){
             mini=line(false);mini.setPadding(px(13),px(8),px(8),px(8));mini.setBackground(bg(0xff273b48,0));
+            miniCover=new ImageView(this);miniCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            miniCover.setBackground(bg(INK,0));miniCover.setClipToOutline(true);
+            miniCover.setImageDrawable(new Thumbnails.Record("Luma"));add(mini,miniCover,44,44,0);gap(mini,9);
             LinearLayout detail=line(true);
             miniTitle=text("选择一首音乐",16,PAPER);miniDetail=text("点此查看播放页",12,MINT);
             add(detail,miniTitle,-1,26,0);add(detail,miniDetail,-1,21,0);
             add(mini,detail,0,-1,1);gap(mini,6);
             miniPlay=button("播放",this::toggle);miniPlay.setBackground(bg(PEACH,0));miniPlay.setTextColor(INK);
             add(mini,miniPlay,60,46,0);gap(mini,6);add(mini,button("下一首",()->step(1)),66,46,0);
-            mini.setOnClickListener(v->expand(true));gap(right,9);add(right,mini,-1,68,0);
-        }else hint=text("方向键浏览     确认键打开或播放     返回键上一级     菜单键切换音乐库",12,MUTED);if(!PHONE)add(root,hint,-1,25,0);
+            mini.setOnClickListener(v->expand(true));gap(libraryPanel,9);add(libraryPanel,mini,-1,68,0);
+        }else hint=text("方向键浏览     确认键打开或播放     返回键上一级     菜单键切换音乐源",12,MUTED);if(!PHONE)add(root,hint,-1,25,0);
         setContentView(root);timer.post(tick);
         try{catalog=new Catalog(prefs);}
         catch(org.json.JSONException e){message("无法读取音乐库配置，原记录已保留");finish();return;}
@@ -211,18 +225,24 @@ public class Main extends Activity {
     void expand(boolean open){
         if(!PHONE){
             libraryPanel.setVisibility(open?View.GONE:View.VISIBLE);
-            hint.setText(open?"方向键选歌词     确认键跳转     返回键查看文件     菜单键切换音乐库":"方向键浏览     确认键打开或播放     返回键上一级     菜单键切换音乐库");
+            hint.setText(open?"方向键选歌词     确认键跳转     返回键查看文件     菜单键切换音乐源":"方向键浏览     确认键打开或播放     返回键上一级     菜单键切换音乐源");
             lyrics.panel.setVisibility(open?View.VISIBLE:View.GONE);
-            if(open){lyrics.hold=1;lyrics.list.requestFocus();}else list.requestFocus();
+            if(open){lyrics.hold=1;lyrics.list.requestFocus();}
+            else if(shelf.browsing())shelf.page.focusList();
+            else list.requestFocus();
             return;
         }
         libraryPanel.setVisibility(open?View.GONE:View.VISIBLE);
         playerPanel.setVisibility(open?View.VISIBLE:View.GONE);
     }
     void syncPlayer(){
+        if(shelf.browsing())shelf.page.highlight();
         if(!PHONE)return;
         miniTitle.setText(title.getText());miniPlay.setText(play.getText());
         miniDetail.setText(status.getText());
+        if(sleeve.bitmap!=null)miniCover.setImageBitmap(sleeve.bitmap);
+        else if(!queue.isEmpty())shelf.thumbs.bind(miniCover,queue.get(index),queue.get(index).title);
+        else miniCover.setImageDrawable(new Thumbnails.Record("Luma"));
         MusicService.refresh(this);
     }
     protected void onResume(){
@@ -248,6 +268,12 @@ public class Main extends Activity {
         EditText t=new EditText(this);t.setSingleLine();t.setHint(hint);t.setText(value);t.setTextSize(0,px(16));
         t.setInputType(InputType.TYPE_CLASS_TEXT|(secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
         add(box,t,-1,46,0);return t;
+    }
+    void settings(boolean lyricsFirst){
+        if(settingsPage!=null&&settingsPage.isShowing())return;
+        settingsPage=new SettingsPage(this);
+        settingsPage.setOnDismissListener(d->{if(settingsPage==d)settingsPage=null;});
+        settingsPage.open(lyricsFirst);
     }
     void connect(){libraries.open();}
     void openLocal(){
@@ -304,6 +330,7 @@ public class Main extends Activity {
         setting.requestFocus();
     }
     void activate(Catalog.Entry item){
+        shelf.dismissMenu();
         catalog.select(item);
         try{
             lib=queued(item)?queueLib:new Library(item.address,item.user,Library.crypt(item.cipher,false),local);
@@ -363,6 +390,7 @@ public class Main extends Activity {
     }
     public void onBackPressed(){
         if((PHONE?playerPanel:lyrics.panel).getVisibility()==View.VISIBLE){expand(false);return;}
+        if(shelf.browsing()){shelf.page.back();return;}
         if(!atRoot()&&lib!=null){up();return;}
         if(SystemClock.elapsedRealtime()-lastBack<2200){finish();return;}
         lastBack=SystemClock.elapsedRealtime();message("再按一次返回退出");
@@ -391,14 +419,11 @@ public class Main extends Activity {
         queue.clear();queue.addAll(songs);resumeMs=0;
         ArrayList<Song> copy=new ArrayList<>(queue);
         shelf.serial.execute(()->shelf.db.queue(copy));
-        begin(at,0,null);expand(true);
+        begin(at,0,null);if(!shelf.browsing())expand(true);
     }
     void showQueue(){
-        if(queue.isEmpty()){message("选择曲目后，当前文件夹会加入队列");return;}
-        String[] names=queue.stream().map(Song::label).toArray(String[]::new);
-        AlertDialog dlg=new AlertDialog.Builder(this).setTitle("播放队列").setSingleChoiceItems(names,index,(d,i)->{d.dismiss();start(i);expand(true);}).create();
-        dlg.show();
-        dlg.getListView().setOnItemLongClickListener((v,row,i,id)->{dlg.dismiss();shelf.actions(queue.get(i),null);return true;});
+        if(queue.isEmpty()){message("选择曲目后可查看播放队列");return;}
+        shelf.queuePage();
     }
     void step(int direction){
         if(queue.size()==0){message("请先选择曲目");return;}
@@ -451,6 +476,7 @@ public class Main extends Activity {
         status.setText((s.artist.isEmpty()?(song.paused?"已暂停":"正在播放"):s.artist)+"    /    "+(index+1)+"  ·  "+queue.size());
         source.setText("音源   "+src);format.setText("输出   "+out);sleeve.cover(image);syncPlayer();
         shelf.serial.execute(()->shelf.db.add(Index.REC,s));
+        if(image!=null)extras.execute(()->shelf.thumbs.save(s,false,image));
         lyrics.load(job);shelf.remember();
         if(sleeve.bitmap==null)Covers.load(this,job);
         if(index+1<queue.size()&&repeat<2&&route<3){
@@ -515,6 +541,7 @@ public class Main extends Activity {
     }
     protected void onStop(){super.onStop();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){
+        if(settingsPage!=null)settingsPage.dismiss();
         epoch++;cancelWarm();shelf.remember();shelf.close();extras.shutdownNow();if(song!=null)song.cancel();song=null;MusicService.refresh(this);timer.removeCallbacksAndMessages(null);browser.shutdownNow();localBrowser.shutdownNow();player.shutdown();
         audio.abandonAudioFocusRequest(focus);super.onDestroy();
     }

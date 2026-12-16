@@ -14,6 +14,7 @@ final class SourceStrip extends HorizontalScrollView {
     final ListView actions;
     private TextView selected;
     private Page page;
+    LxHome home;
 
     SourceStrip(Main main,LinearLayout parent,LinearLayout filePanel){
         super(main);
@@ -34,6 +35,8 @@ final class SourceStrip extends HorizontalScrollView {
     ListView list(){return online()?actions:m.list;}
     boolean focusTab(){return (selected!=null?selected:tabs.getChildAt(0)).requestFocus();}
     void files(){
+        clearHome();
+        m.prefs.edit().remove("onlineHome").apply();
         page=null;actions.setAdapter(null);
         web.setVisibility(GONE);files.setVisibility(VISIBLE);
         refresh();
@@ -41,6 +44,14 @@ final class SourceStrip extends HorizontalScrollView {
     final class Page {
         final String id;
         Page(String id){this.id=id;}
+        void home(String[] keys,String initial){
+            if(page!=this||!m.online.isLx(id))return;
+            clearHome();
+            heading.setVisibility(GONE);
+            home=new LxHome(m,id,keys,initial,actions);
+            web.addView(home,0,new LinearLayout.LayoutParams(-1,-2));
+            home.start();
+        }
         void show(String[] names,IntConsumer select){
             if(page!=this||!m.online.enabled(id))return;
             heading.setText(m.online.name(id)+(names.length==0?"  ·  暂无内容":""));
@@ -58,14 +69,24 @@ final class SourceStrip extends HorizontalScrollView {
             });
         }
     }
-    private void open(String id){
+    void clearHome(){
+        if(home!=null){home.cancel();home.hideKeyboard();web.removeView(home);home=null;}
+        actions.setOnItemClickListener(null);
+        heading.setVisibility(VISIBLE);
+    }
+    void open(String id){
         if(!m.online.enabled(id)){refresh();return;}
+        m.shelf.dismissMenu();
+        if(m.libraryPanel.getVisibility()!=VISIBLE)m.expand(false);
+        clearHome();
+        m.prefs.edit().putString("onlineHome",m.online.isLx(id)?id:null).apply();
         if(m.tv!=null)m.tv.reset();
         page=new Page(id);
         files.setVisibility(GONE);web.setVisibility(VISIBLE);
         actions.setAdapter(null);
         heading.setText(m.online.name(id)+"  ·  正在读取…");
         refresh();
+        if(m.tv!=null){focusTab();m.tv.update();}
         m.online.browse(id,page);
     }
     private void color(TextView v,boolean focus){

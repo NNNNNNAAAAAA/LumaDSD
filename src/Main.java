@@ -214,8 +214,11 @@ public class Main extends Activity {
         libraries=new LibraryMenu(this,catalog);
         stamp.setOnClickListener(v->connect());
         shelf.restore();
+        String home=prefs.getString("onlineHome","");
+        boolean restoreHome=online.isLx(home);
         if(catalog.active!=null)activate(catalog.active);
-        else {sources.refresh();setting.requestFocus();connect();}
+        else {sources.refresh();setting.requestFocus();if(!restoreHome)connect();}
+        if(restoreHome)sources.open(home);
     }
     void lyricSpace(boolean visible){
         if(!PHONE)return;
@@ -411,6 +414,7 @@ public class Main extends Activity {
         if(tv!=null&&tv.back())return;
         if((PHONE?playerPanel:lyrics.panel).getVisibility()==View.VISIBLE){expand(false);return;}
         if(shelf.browsing()){shelf.page.back();return;}
+        if(sources.home!=null&&sources.home.back())return;
         if(sources.online()){sources.files();if(tv!=null)sources.focusTab();return;}
         if(!atRoot()&&lib!=null){up();return;}
         if(SystemClock.elapsedRealtime()-lastBack<2200){finish();return;}
@@ -613,6 +617,7 @@ public class Main extends Activity {
     }
     protected void onStop(){super.onStop();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){
+        if(sources!=null)sources.clearHome();
         if(online!=null)online.close();
         if(lyrics!=null)lyrics.providers.close();
         if(settingsPage!=null)settingsPage.dismiss();

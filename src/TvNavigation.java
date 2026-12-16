@@ -123,7 +123,9 @@ final class TvNavigation {
         }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
             moved=m.setting.requestFocus();
         }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_DOWN&&m.sources.online()){
-            moved=restore();
+            moved=m.sources.home!=null?m.sources.home.platform.requestFocus():restore();
+        }else if(m.sources.home!=null&&m.sources.home.platform.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
+            moved=m.sources.focusTab();
         }else if(key==KeyEvent.KEYCODE_DPAD_LEFT&&rightList().hasFocus()){
             remember();
             moved=m.play.requestFocus();

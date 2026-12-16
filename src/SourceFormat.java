@@ -59,32 +59,7 @@ final class SourceFormat {
             .put("id",source+":"+id).put("artist",info.optString("singer"))
             .put("title",info.optString("name",source+" · "+id));
     }
-    static JSONObject lookup(String platform,String q,WebAudio.Access allow)throws Exception{
-        String words=java.net.URLEncoder.encode(q,"UTF-8").replace("+","%20");
-        boolean qq="tx".equals(platform);
-        String url=qq?"https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key="+words:
-            "https://music.163.com/api/search/get/?type=1&limit=20&offset=0&s="+words;
-        JSONObject raw=new JSONObject(WebAudio.request(new JSONObject().put("url",url),allow,512*1024));
-        JSONArray songs=qq?raw.getJSONObject("data").optJSONObject("song")!=null?
-            raw.getJSONObject("data").getJSONObject("song").optJSONArray("itemlist"):null:
-            raw.getJSONObject("result").optJSONArray("songs");
-        JSONArray tracks=new JSONArray();
-        if(songs!=null)for(int i=0;i<Math.min(20,songs.length());i++){
-            JSONObject s=songs.getJSONObject(i);
-            JSONObject info=new JSONObject().put("name",s.getString("name")).put("source",platform);
-            if(qq)info.put("songmid",s.getString("mid")).put("songId",s.get("id")).put("singer",s.optString("singer"));
-            else{
-                JSONArray artists=s.getJSONArray("artists");
-                List<String> names=new ArrayList<>();
-                for(int j=0;j<artists.length();j++)names.add(artists.getJSONObject(j).getString("name"));
-                info.put("songmid",s.get("id")).put("singer",String.join("/",names));
-                JSONObject album=s.optJSONObject("album");
-                if(album!=null)info.put("albumName",album.optString("name")).put("albumId",album.opt("id"));
-            }
-            tracks.put(lx(platform,info));
-        }
-        return new JSONObject().put("tracks",tracks);
-    }
+
     static String path(JSONObject item)throws Exception{
         String key=item.optString("id","");
         if(key.isEmpty())key=item.optString("url",item.toString());

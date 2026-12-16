@@ -214,7 +214,7 @@ final class Online {
             if(i==4)new AlertDialog.Builder(m).setTitle("移除此源及相关收藏、队列记录？")
                 .setPositiveButton("移除",(d,n)->{
                     SharedPreferences.Editor edit=prefs.edit();
-                    for(String key:new String[]{"","rev.","off.","hosts.","quality.","kind.","search."})edit.remove(key+id);
+                    for(String key:new String[]{"","rev.","off.","hosts.","quality.","kind.","search.","platform."})edit.remove(key+id);
                     edit.apply();stop(id,true);
                     run("清理失败",()->store.getWritableDatabase().delete("payload","source=?",new String[]{id}));
                     m.shelf.serial.execute(()->{m.shelf.db.remove(id);post(m.shelf::changed);});open();
@@ -361,7 +361,11 @@ final class Online {
         prefs.edit().putString(id,name).putString("kind."+id,kind).putString("rev."+id,UUID.randomUUID().toString())
             .putBoolean("search."+id,!"MusicFree".equals(kind)||data.getJSONObject("caps").optBoolean("search"))
             .putStringSet("hosts."+id,g.added).apply();
-        post(()->{if(old!=null)stop(old,false);m.message(kind+" · "+name+" 已就绪");open();});
+        post(()->{
+            if(old!=null)stop(old,false);
+            m.message(kind+" · "+name+" 已就绪");
+            if(isLx(id))m.sources.open(id);else open();
+        });
     }
     private boolean searchable(String id){
         return enabled(id)&&!"LX".equals(prefs.getString("kind."+id,""))&&prefs.getBoolean("search."+id,true);
@@ -397,7 +401,7 @@ final class Online {
             }));
         });
     }
-    private static String platformName(String key){
+    static String platformName(String key){
         switch(key){
             case "tx":return "QQ 音乐";
             case "wy":return "网易云音乐";
@@ -466,6 +470,7 @@ final class Online {
         });
     }
     void browse(String id,SourceStrip.Page page){
+        if(page==null&&isLx(id)){m.sources.open(id);return;}
         String kind=prefs.getString("kind."+id,"");
         if(MediaServer.supports(kind)){
             String[] options={"搜索歌曲","浏览歌曲","服务器歌单"};
@@ -486,30 +491,38 @@ final class Online {
             if(data.has("tracks")){show(items(id,data.getJSONArray("tracks"),""),null,page);return;}
             JSONObject sources=data.getJSONObject("sources");
             ArrayList<String> keys=new ArrayList<>();sources.keys().forEachRemaining(keys::add);
-            String[] platforms=keys.stream().map(Online::platformName).toArray(String[]::new);
-            post(()->{
-                if(page!=null)page.show(platforms,n->lx(id,keys.get(n)));
-                else m.shelf.select("洛雪 · 选择平台",platforms,n->lx(id,keys.get(n)));
-            });
+            if(keys.isEmpty())throw new IOException();
+            String initial=prefs.getString("platform."+id,"");
+            String fallback=PlatformCatalog.PLATFORMS.stream().filter(keys::contains).findFirst().orElse(keys.get(0));
+            post(()->page.home(keys.toArray(new String[0]),keys.contains(initial)?initial:fallback));
         });
     }
-    private void lx(String id,String key){
-        Runnable manual=()->m.shelf.input("输入平台曲目 ID 或 musicInfo 对象","songmid 或 JSON",str->
+    boolean isLx(String id){return enabled(id)&&"LX".equals(prefs.getString("kind."+id,""));}
+    void platform(String id,String key){prefs.edit().putString("platform."+id,key).apply();}
+    void manual(String id,String key){
+        m.shelf.input("输入平台曲目 ID 或 musicInfo 对象","songmid 或 JSON",str->
             run("曲目信息缺少 songmid",()->{
                 JSONObject info=str.startsWith("{")?new JSONObject(str):new JSONObject().put("songmid",str);
                 show(items(id,new JSONArray().put(SourceFormat.lx(key,info)),""),null);
             }));
-        if(key.equals("tx")||key.equals("wy")){
-            m.shelf.select("选择歌曲",new String[]{"搜索平台曲目","填写曲目 ID 或 musicInfo"},n->{
-                if(n==1){manual.run();return;}
-                m.shelf.input(key.equals("tx")?"搜索 QQ 音乐":"搜索网易云音乐","歌曲或歌手",q->
-                    run("搜索失败，请检查授权或改用编号",()->{
-                        Grant g=new Grant(id,prefs.getString(id,""));
-                        JSONArray rows=SourceFormat.lookup(key,q,g).getJSONArray("tracks");
-                        show(items(id,rows,""),null);
-                    }));
-            });
-        }else manual.run();
+    }
+    void loadHome(LxHome home,WebAudio.Session session,String key,boolean fresh,String q,int page){
+        String id=home.id;
+        worker.execute(()->{
+            try{
+                Grant g=new Grant(id,name(id),session);
+                g.check();
+                PlatformCatalog data=PlatformCatalog.fetch(key,fresh,q,page,g,session);
+                g.check();
+                ArrayList<Choice> choices=items(id,data.tracks,"");
+                ArrayList<Song> tracks=new ArrayList<>();
+                for(Choice c:choices)tracks.add(c.song);
+                post(()->home.result(session,tracks,data.more,n->play(choices,n)));
+            }catch(Exception|StackOverflowError e){
+                String why=e instanceof WebAudio.Problem?e.getMessage():"无法读取曲目，请检查网络或切换平台";
+                post(()->home.failed(session,why));
+            }
+        });
     }
     private JSONObject searchPage(String id,String q,int page)throws Exception{
         Grant g=new Grant(id,prefs.getString(id,""));

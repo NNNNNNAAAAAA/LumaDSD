@@ -330,6 +330,28 @@ public class TvKeys extends Instrumentation {
         }
         log("Servers OK");
     }
+    void catalog()throws Exception{
+        check(PlatformCatalog.clean("A\\\\u0026B").equals("A&B"),"escaped separator");
+        JSONObject wy=new JSONObject("{result:{tracks:[{id:12,name:'Song',artists:[{name:'One'},{name:'Two'}],album:{name:'LP'}},{id:12,name:'duplicate'},{name:'missing'}]}}");
+        PlatformCatalog chart=new PlatformCatalog("wy",false,1,wy);
+        JSONObject row=chart.tracks.getJSONObject(0);
+        check(chart.tracks.length()==1&&row.getString("artist").equals("One / Two")&&row.getString("album").equals("LP"),"chart metadata");
+        check(row.getJSONObject("musicInfo").getString("source").equals("wy")&&!chart.more,"platform mapping");
+        JSONObject kw=new JSONObject("{'abslist':[{'SONGNAME':'A&nbsp;B','ARTIST':'One','MUSICRID':'MUSIC_456'}]}");
+        JSONObject k=new PlatformCatalog("kw",true,1,kw).tracks.getJSONObject(0);
+        check(k.getString("title").equals("A B")&&k.getString("id").equals("kw:456"),"artist search mapping");
+        JSONObject tx=new JSONObject("{songlist:[{data:{songmid:'abc',songid:9,songname:'Song',singer:[{name:'Singer'}]}}]}");
+        check(new PlatformCatalog("tx",false,1,tx).tracks.getJSONObject(0).getJSONObject("musicInfo").getInt("songId")==9,"QQ IDs");
+        JSONObject kg=new JSONObject("{data:{info:[{hash:'abc',audio_id:11,songname:'Song',filename:'Singer - Song'}]}}");
+        check(new PlatformCatalog("kg",false,1,kg).tracks.getJSONObject(0).getString("artist").equals("Singer"),"artist from filename");
+        check(PlatformCatalog.url("wy",false,"A B&x=1",2).endsWith("offset=30&s=A%20B%26x%3D1"),"safe paged search");
+        JSONArray songs=new JSONArray();
+        for(int i=1;i<=30;i++)songs.put(new JSONObject().put("id",i).put("name","Test"));
+        JSONObject results=new JSONObject().put("result",new JSONObject().put("songCount",60).put("songs",songs));
+        check(new PlatformCatalog("wy",true,1,results).more&&!new PlatformCatalog("wy",true,2,results).more,"last page");
+        try{PlatformCatalog.url("unknown",false,"",1);throw new AssertionError("unknown platform");}catch(IOException ok){}
+        log("Catalog OK");
+    }
     void plugins()throws Exception{
         Context c=getTargetContext();
         String mf="const axios=require('axios');module.exports={platform:'Demo',async search(q,p,t){"+
@@ -399,7 +421,7 @@ public class TvKeys extends Instrumentation {
     }
     @Override public void onStart(){
         try{
-            servers();plugins();lyricResults();seed();launch();test();log("PASS");
+            servers();catalog();plugins();lyricResults();seed();launch();test();log("PASS");
         }catch(Throwable e){
             while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);
             for(StackTraceElement line:e.getStackTrace())if(line.getClassName().startsWith("net.lumadsd."))log(line.toString());

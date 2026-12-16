@@ -140,7 +140,7 @@ final class LyricSources {
         String get(String url)throws Exception{
             check();
             HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-            c.setRequestProperty("User-Agent","LumaDSD/0.9.14");
+            c.setRequestProperty("User-Agent","LumaDSD/1.0.0-rc.2");
             c.setConnectTimeout(resolvingId?2500:4000);c.setReadTimeout(resolvingId?3000:5000);c.setInstanceFollowRedirects(false);
             try{
                 if(c.getResponseCode()!=200)throw new IOException();

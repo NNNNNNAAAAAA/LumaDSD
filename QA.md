@@ -1,6 +1,6 @@
 # 播放回归测试
 
-在 ARM64 或兼容 ARM64 的模拟器上，先构建 tv64 开发版再执行 `python qa/build_check.py keys`。此测试包不申请网络权限。安装后运行 `adb shell am instrument -w -r net.lumadsd.keys/net.lumadsd.tv.TvKeys`。应先看到 Sources OK，再看到 PASS。测试覆盖受限网络回调、脚本超时恢复、歌单解析、两类脚本的曲目解析和电视导航。网络实播另用无声模拟器，选择有权使用的音频，检查拒绝域名、重新授权、定位、断点和停用音源。
+在 ARM64 或兼容 ARM64 的模拟器上，先构建 tv64 开发版再执行 `python qa/build_check.py keys`。此测试包不申请网络权限。安装后运行 `adb shell am instrument -w -r net.lumadsd.keys/net.lumadsd.tv.TvKeys`。应依次看到 Servers OK、Sources OK、PASS。测试使用模拟响应检查两种私人服务器的登录、搜索、歌单、原文件请求、配置加密和地址约束，另覆盖受限网络回调、脚本超时恢复、歌单解析、两类脚本的曲目解析和电视导航。网络实播另用无声模拟器，选择有权使用的音频，检查拒绝域名、重新授权、定位、断点和停用音源。
 
 所有音源均可在本地生成。测试程序只访问测试包私有目录和回环地址的只读测试共享。请使用空闲的测试设备。不要在个人音乐库上做断线试验。
 

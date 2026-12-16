@@ -62,6 +62,8 @@ final class WebAudio implements ReadAhead.Source {
         }
     }
     private final Access access;
+    private final OkHttpClient http;
+    private final Request fixed;
     private HttpUrl target;
     private Response response;
     private InputStream in;
@@ -71,21 +73,28 @@ final class WebAudio implements ReadAhead.Source {
     private volatile boolean cancelled;
     long size=-1;
     WebAudio(String address,Access allow)throws IOException{
+        fixed=null;http=client;
         target=url(address);access=allow;connect(0,true);
+    }
+    WebAudio(OkHttpClient http,Request req,Access allow)throws IOException{
+        this.http=http;fixed=req;target=req.url();access=allow;
+        if(!target.isHttps()||http.followRedirects())throw new IOException();
+        connect(0,true);
     }
     private void connect(long at,boolean first)throws IOException{
         close();
         for(int hops=0;hops<=3;hops++){
             if(cancelled)throw new InterruptedIOException();
             access.allow(target.host());
-            Request.Builder b=new Request.Builder().url(target).header("Accept-Encoding","identity");
+            Request.Builder b=(fixed==null?new Request.Builder().url(target):fixed.newBuilder()).header("Accept-Encoding","identity");
             if(at>0)b.header("Range","bytes="+at+"-");
             if(etag!=null)b.header("If-Match",etag);
-            pending=client.newCall(b.build());
+            pending=http.newCall(b.build());
             if(cancelled)throw new InterruptedIOException();
             Response r=pending.execute();
             try{
                 if(r.isRedirect()){
+                    if(fixed!=null)throw new IOException();
                     HttpUrl next=target.resolve(r.header("Location",""));
                     if(next==null)throw new IOException();
                     target=url(next.toString());continue;

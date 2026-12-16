@@ -222,6 +222,67 @@ public class TvKeys extends Instrumentation {
         check(r.hits.size()==3&&r.hits.get(0)==exact&&r.hits.get(1).timed&&r.hits.get(2)==plain,"lyrics order + duplicates");
         check(LyricSources.names(1).equals("LRCLIB")&&!LyricSources.names(6).contains("LRCLIB"),"source opt-in");
     }
+    void servers()throws Exception{
+        for(boolean jf:new boolean[]{true,false}){
+            String kind=jf?MediaServer.JF:MediaServer.ND;
+            JSONObject cfg=MediaServer.config(kind,"https://music.example.org:8443/lib","demo");
+            String pass=java.util.UUID.randomUUID().toString();
+            okhttp3.OkHttpClient mock=MediaServer.client.newBuilder().addInterceptor(chain->{
+                okhttp3.Request r=chain.request();
+                String path=r.url().encodedPath();
+                boolean auth=path.endsWith("AuthenticateByName");
+                check(path.startsWith("/lib/")&&r.url().port()==8443&&!r.url().toString().contains(pass),"origin");
+                if(jf){
+                    String header=r.header("Authorization");
+                    check(header!=null&&(auth||header.contains("Token=\"testsession\"")),"Jellyfin token");
+                }else{
+                    String salt=r.url().queryParameter("s"),t=r.url().queryParameter("t");
+                    check(salt!=null&&t!=null&&t.length()==32&&!r.url().queryParameterNames().contains("p"),"Subsonic auth");
+                }
+                String body;
+                boolean audio=path.endsWith("/stream");
+                if(audio){
+                    check(jf?"true".equals(r.url().queryParameter("static")):"raw".equals(r.url().queryParameter("format")),"original stream");
+                    body="abcdef";
+                }else if(jf){
+                    if(auth)body="{\"AccessToken\":\"testsession\",\"User\":{\"Id\":\"demo\"}}";
+                    else if("Playlist".equals(r.url().queryParameter("includeItemTypes")))
+                        body="{\"Items\":[{\"Id\":\"pl1\",\"Name\":\"Morning\"}]}";
+                    else body="{\"Items\":[{\"Id\":\"t1\",\"Name\":\"Light\",\"Artists\":[\"Voices\"]}],\"TotalRecordCount\":55}";
+                }else{
+                    String track="[{\"id\":\"t1\",\"title\":\"Light\",\"artist\":\"Voices\"}]";
+                    String content=path.endsWith("getPlaylists")?",\"playlists\":{\"playlist\":[{\"id\":\"pl1\",\"name\":\"Morning\"}]}":
+                        path.endsWith("getPlaylist")?",\"playlist\":{\"entry\":"+track+"}":
+                        path.endsWith("search3")?",\"searchResult3\":{\"song\":"+track+"}":"";
+                    body="{\"subsonic-response\":{\"status\":\"ok\""+content+"}}";
+                }
+                return new okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .message("test").code(200).header("Accept-Ranges","bytes")
+                    .body(okhttp3.ResponseBody.create(okhttp3.MediaType.parse("application/octet-stream"),body)).build();
+            }).build();
+            MediaServer s=new MediaServer(mock,cfg);
+            s.login(pass);
+            check(!jf||!cfg.toString().contains(pass),"Jellyfin password discarded");
+            JSONObject stored=s.save();
+            check(!stored.toString().contains(pass)&&!stored.toString().contains("testsession"),"no plaintext credentials");
+            okhttp3.Request restored=MediaServer.load(stored).audio("t1");
+            check(restored.url().host().equals("music.example.org")&&restored.url().port()==8443,"encrypted account round-trip");
+            try{s.audio("../other");throw new AssertionError("invalid media ID");}catch(IOException ok){}
+            okhttp3.OkHttpClient redirect=mock.newBuilder()
+                .followRedirects(true).build();
+            try{new WebAudio(redirect,s.audio("t1"),h->{});throw new AssertionError("redirect configuration");}
+            catch(IOException ok){}
+            check(s.browse("test",null,1).getJSONArray("tracks").getJSONObject(0).getString("artist").equals("Voices"),"search");
+            String list=s.browse("","",1).getJSONArray("tracks").getJSONObject(0).getString("id");
+            String song=s.browse("",list,1).getJSONArray("tracks").getJSONObject(0).getString("id");
+            check("pl1".equals(list)&&"t1".equals(song),"playlists");
+            try(WebAudio stream=new WebAudio(mock,s.audio(song),h->check("music.example.org".equals(h),"host"))){
+                byte[] b=new byte[6];
+                check(stream.size==6&&stream.read(b,0,6)==6&&b[0]==97,"stream");
+            }
+        }
+        log("Servers OK");
+    }
     void plugins()throws Exception{
         Context c=getTargetContext();
         String mf="const axios=require('axios');module.exports={platform:'Demo',async search(q,p,t){"+
@@ -244,6 +305,8 @@ public class TvKeys extends Instrumentation {
             .getString("url").endsWith("=flac"),"LX resolution");
         check(SourceFormat.parse("#EXTM3U\n#EXTINF:-1,Demo\nhttps://example.org/music")
             .getJSONArray("tracks").getJSONObject(0).getString("title").equals("Demo"),"M3U");
+        check(SourceFormat.parse("{\"name\":\"List\",\"tracks\":[{\"title\":\"A\",\"url\":\"https://example.org/a\"}]}")
+            .getString("kind").equals("歌单"),"JSON playlist");
         for(String bad:new String[]{"http://example.org","https://user@example.org/music","file:///tmp/test","https://localhost/a"}){
             try{WebAudio.url(bad);throw new AssertionError("URL invalid");}catch(IOException ok){}
         }
@@ -255,7 +318,7 @@ public class TvKeys extends Instrumentation {
     }
     @Override public void onStart(){
         try{
-            plugins();lyricResults();seed();launch();test();log("PASS");
+            servers();plugins();lyricResults();seed();launch();test();log("PASS");
         }catch(Throwable e){
             while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);
             for(StackTraceElement line:e.getStackTrace())if(line.getClassName().startsWith("net.lumadsd."))log(line.toString());

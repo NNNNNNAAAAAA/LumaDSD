@@ -39,6 +39,7 @@ final class Shelf {
         l.resolver=m.getContentResolver();return l;
     }
     Library source(String id){
+        if(Online.is(id))return m.online.library(id);
         if(id.equals(Index.OFF))return new Library("local","","",downloads);
         if(m.catalog.active!=null&&m.catalog.active.id.equals(id)&&m.lib!=null)return m.lib;
         for(Entry e:m.catalog.entries)if(e.id.equals(id))try{return source(e);}catch(Exception ignored){}
@@ -135,6 +136,7 @@ final class Shelf {
         boolean fav=db.has(Index.FAV,s);
         boolean playing=m.song!=null&&m.song.item.key().equals(s.key());
         ArrayList<String> labels=new ArrayList<>(Arrays.asList(fav?"取消收藏":"加入收藏","添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",s.id.equals(Index.OFF)?"移除离线副本":"下载到本机"));
+        if(Online.is(s.id))labels.set(3,"在线音源设置");
         int tags=labels.size();
         if(s.mp3())labels.add("标签与乱码修复");
         if(list!=null)labels.add("从当前列表移除");
@@ -148,7 +150,7 @@ final class Shelf {
                     else if(m.song!=null&&m.song.item.key().equals(s.key()))m.lyrics.settings();
                     else m.message("曲目已切换，请重新打开");
                     break;
-                case 3:if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
+                case 3:if(Online.is(s.id))m.online.open();else if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
                 default:if(list!=null){db.unlink(list,s);m.message("已移除");changed();}break;
             }
         });

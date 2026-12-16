@@ -32,7 +32,7 @@ def scan(name,data):
         sys.exit('Check for private data: '+name)
 for f in subprocess.check_output(['git','ls-files','-z'],cwd=root).decode().split('\x00'):
     if not f:continue
-    if not re.fullmatch(r'(?:[.a-zA-Z0-9_-]+|src/\w+\.java|res/drawable/\w+\.xml|qa/\w+\.py|qa/(?:DeviceCheck|DeviceStress|TvKeys|UpdateCheck)\.java|licenses/[\w.-]+\.txt)',f):
+    if not re.fullmatch(r'(?:[.a-zA-Z0-9_-]+|assets/bridge\.js|src/\w+\.java|res/drawable/\w+\.xml|qa/\w+\.py|qa/(?:DeviceCheck|DeviceStress|TvKeys|UpdateCheck)\.java|licenses/[\w.-]+\.txt)',f):
         sys.exit('Unexpected tracked path: '+f)
     if f.lower().endswith(('.jks','.apk','.csv','.env','.log','.p12','.key','.jsonl','.keystore')):
         sys.exit('Refusing to release: '+f)
@@ -41,9 +41,10 @@ for name,abi in [('tv32','armeabi-v7a'),('tv64','arm64-v8a'),('mobile64','arm64-
     p=dist/f'LumaDSD-{name}-{version}.apk'
     with ZipFile(p) as z:
         native={f for f in z.namelist() if f.endswith('.so')}
-        if native!={f'lib/{abi}/libluma.so',f'lib/{abi}/libffmpeg.so'}:sys.exit('Wrong ABI: '+name)
+        if native!={f'lib/{abi}/libluma.so',f'lib/{abi}/libffmpeg.so',f'lib/{abi}/libsource.so'}:sys.exit('Wrong ABI: '+name)
+        if z.read('assets/bridge.js')!=(root/'assets/bridge.js').read_bytes():sys.exit('Unexpected plugin adapter')
         for f in z.namelist():
-            if not re.fullmatch(r'(?:AndroidManifest\.xml|META-INF/[^/]+|resources\.arsc|classes2?\.dex|lib/[^/]+/lib\w+\.so|res/drawable/\w+\.xml|licenses/[\w.-]+\.txt|LICENSE|THIRD_PARTY\.md|.*?/)',f):
+            if not re.fullmatch(r'(?:AndroidManifest\.xml|assets/bridge\.js|META-INF/[^/]+|resources\.arsc|classes2?\.dex|lib/[^/]+/lib\w+\.so|res/drawable/\w+\.xml|licenses/[\w.-]+\.txt|LICENSE|THIRD_PARTY\.md|.*?/)',f):
                 sys.exit('Unexpected APK entry: '+f)
             if f.endswith('libffmpeg.so'):
                 with ZipFile(root/'local/ff8.aar') as aar:

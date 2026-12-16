@@ -21,6 +21,10 @@ foreach($line in Get-Content deps.txt) {
     if($Dependencies -and !(Test-Path $dest)){Invoke-WebRequest "https://repo.maven.apache.org/maven2/$path" -OutFile $dest}
     if((Get-FileHash $dest).Hash -ne $hash){ throw "Hash mismatch $path" }
 }
+$js='quickjs-2026-06-04'
+if($Dependencies -and !(Test-Path "local/$js.tar.xz")){Invoke-WebRequest "https://bellard.org/quickjs/$js.tar.xz" -OutFile "local/$js.tar.xz"}
+if((Get-FileHash "local/$js.tar.xz").Hash -ne 'B376E839B322978313D929FD20663B11BA58B75DF5A46C126DD19EA2FA70AD2A'){throw 'QuickJS hash mismatch'}
+tar -xf "local/$js.tar.xz" -C local
 if($Dependencies -or !(Test-Path local/prefab)){tar -xf local/ff8.aar -C local prefab}
 if($Dependencies -or !(Test-Path local/dex/classes.dex) -or !(Test-Path local/deps.sha256) -or ((Get-Content local/deps.sha256 -Raw).Trim() -ne (Get-FileHash deps.txt).Hash)) {
     python qa/strip.py
@@ -41,6 +45,8 @@ foreach($target in $Variants){
     $to="$out/pack/lib/$abi"
     New-Item -ItemType Directory -Force $to | Out-Null
     Copy-Item "$ff/libffmpeg.so" $to
+    $q="local/$js"
+    & "$bin/clang.exe" "--target=$triple" -shared -fPIC -O2 -fvisibility=hidden "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined" "-I$q" -D_GNU_SOURCE '-DCONFIG_VERSION="2026-06-04"' plugin.c "$q/quickjs.c" "$q/libregexp.c" "$q/libunicode.c" "$q/cutils.c" "$q/dtoa.c" -lm -latomic -o "$to/libsource.so"
     & "$bin/clang.exe" "--target=$triple" -shared -fPIC -O2 -Wall -Werror "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined" "-I$ff/include" native.c "-L$ff" -lffmpeg -o "$to/libluma.so"
     $xml=$manifest
     if($phone){
@@ -59,7 +65,7 @@ foreach($target in $Variants){
     Copy-Item local/dex/classes.dex "$out/pack/classes2.dex"
     & "$bt/aapt2.exe" compile --dir res -o "$out/res.zip"
     & "$bt/aapt2.exe" link -I $jar --manifest "$out/AndroidManifest.xml" -o "$out/base.apk" "$out/res.zip"
-    jar uf "$out/base.apk" -C "$out/pack" . -C . licenses -C . LICENSE -C . THIRD_PARTY.md
+    jar uf "$out/base.apk" -C "$out/pack" . -C . licenses -C . LICENSE -C . THIRD_PARTY.md -C . assets/bridge.js
     & "$bt/zipalign.exe" -f -P 16 4 "$out/base.apk" "$out/aligned.apk"
     $apk="dist/LumaDSD-$flavor-$version.apk"
     if($Release){

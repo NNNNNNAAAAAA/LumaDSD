@@ -89,6 +89,7 @@ final class Library {
         return new String(c.doFinal(Base64.decode(parts[1],2)),StandardCharsets.UTF_8);
     }
     ContentResolver resolver;
+    WebAudio.Provider online;
     private final Map<String,String> ids=new ConcurrentHashMap<>();
     boolean tree(){return address.startsWith("content://");}
     boolean local(){return address.equals("local")||tree();}
@@ -189,6 +190,7 @@ final class Library {
     }
     static int number(String s){int n=0;for(int i=0;i<Math.min(7,s.length())&&s.charAt(i)>='0'&&s.charAt(i)<='9';i++)n=n*10+s.charAt(i)-48;return n;}
     class Input implements ReadAhead.Source {
+        WebAudio web;
         private RandomAccessFile disk;
         private FileInputStream document;
         private SmbRandomAccessFile remote;
@@ -199,7 +201,10 @@ final class Library {
         Input(String path)throws Exception{this(path,false);}
         Input(String path,boolean playback)throws Exception{
             this.path=path;
-            if(tree()){
+            if(online!=null){
+                if(!playback)throw new IOException();
+                web=online.open(path);size=web.size;
+            }else if(tree()){
                 Uri uri=DocumentsContract.buildDocumentUriUsingTree(Uri.parse(address),documentId(path));
                 ParcelFileDescriptor p=resolver.openFileDescriptor(uri,"r");
                 if(p==null)throw new IOException("无法打开文件");
@@ -218,6 +223,7 @@ final class Library {
             }
         }
         public int read(byte[] b,long at,int n)throws IOException{
+            if(web!=null)return web.read(b,at,n);
             if(document!=null){document.getChannel().position(at);return document.read(b,0,n);}
             if(disk!=null){disk.seek(at);return disk.read(b,0,n);}
             if(remote==null)throw new IOException("SMB handle unavailable");
@@ -228,6 +234,7 @@ final class Library {
             }
         }
         public void reopen()throws IOException{
+            if(web!=null){web.reopen();return;}
             if(local())throw new IOException("Not a network source");
             try{close();}catch(IOException ignored){}
             try{
@@ -243,6 +250,7 @@ final class Library {
             }
         }
         public void close()throws IOException{
+            if(web!=null){web.close();return;}
             try{if(document!=null)document.close();if(disk!=null)disk.close();if(remote!=null)remote.close();}
             finally{remote=null;if(file!=null)file.close();file=null;}
         }

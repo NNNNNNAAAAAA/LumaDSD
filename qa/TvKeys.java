@@ -11,6 +11,7 @@ import android.widget.*;
 import java.util.concurrent.*;
 import java.util.function.*;
 import java.io.*;
+import org.json.*;
 
 /** Exercises the TV view hierarchy on a private display without injecting device input. */
 public class TvKeys extends Instrumentation {
@@ -221,9 +222,40 @@ public class TvKeys extends Instrumentation {
         check(r.hits.size()==3&&r.hits.get(0)==exact&&r.hits.get(1).timed&&r.hits.get(2)==plain,"lyrics order + duplicates");
         check(LyricSources.names(1).equals("LRCLIB")&&!LyricSources.names(6).contains("LRCLIB"),"source opt-in");
     }
+    void plugins()throws Exception{
+        Context c=getTargetContext();
+        String mf="const axios=require('axios');module.exports={platform:'Demo',async search(q,p,t){"+
+            "return {isEnd:true,data:(await axios.get('https://example.org/',{params:{q}})).data}},"+
+            "getMediaSource(s,q){return {url:s.url+'?quality='+q}}}";
+        String lx="const {EVENT_NAMES,on,send,request}=lx;on(EVENT_NAMES.request,({source,info})=>"+
+            "new Promise((resolve,reject)=>request('https://example.org/'+info.musicInfo.songmid,{},"+
+            "(e,r)=>e?reject(e):resolve(r.body.url+'?q='+info.type))));"+
+            "send(EVENT_NAMES.inited,{sources:{tx:{actions:['musicUrl'],qualitys:['128k','flac']}}})";
+        JSONObject init=new JSONObject().put("op","init");
+        check("MusicFree".equals(PluginService.run(c,mf,init,x->null).getString("kind")),"MF import");
+        check(PluginService.run(c,lx,init,x->null).getJSONObject("sources").has("tx"),"LX import");
+        JSONObject search=new JSONObject().put("op","search").put("query","hello world").put("page",1);
+        JSONObject row=PluginService.run(c,mf,search,x->x.contains("hello%20world")?
+            "[{\"id\":1,\"title\":\"Demo\",\"url\":\"https://example.org/a\"}]":null).getJSONArray("tracks").getJSONObject(0);
+        JSONObject resolve=new JSONObject().put("op","resolve").put("item",row).put("quality","high");
+        check(PluginService.run(c,mf,resolve,x->null).getString("url").endsWith("=high"),"MF resolution");
+        resolve.put("item",SourceFormat.lx("tx",new JSONObject().put("songmid","test"))).remove("quality");
+        check(PluginService.run(c,lx,resolve,x->x.contains("test")?"{\"url\":\"https://example.org/a\"}":null)
+            .getString("url").endsWith("=flac"),"LX resolution");
+        check(SourceFormat.parse("#EXTM3U\n#EXTINF:-1,Demo\nhttps://example.org/music")
+            .getJSONArray("tracks").getJSONObject(0).getString("title").equals("Demo"),"M3U");
+        for(String bad:new String[]{"http://example.org","https://user@example.org/music","file:///tmp/test","https://localhost/a"}){
+            try{WebAudio.url(bad);throw new AssertionError("URL invalid");}catch(IOException ok){}
+        }
+        check(!WebAudio.external(java.net.InetAddress.getLoopbackAddress()),"public addresses only");
+        try{PluginService.run(c,"for (;;) {}",init,x->null);throw new AssertionError("timeout");}
+        catch(IOException expected){}
+        check(PluginService.run(c,mf,init,x->null).has("kind"),"interpreter recovery");
+        log("Sources OK");
+    }
     @Override public void onStart(){
         try{
-            lyricResults();seed();launch();test();log("PASS");
+            plugins();lyricResults();seed();launch();test();log("PASS");
         }catch(Throwable e){
             while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);
             for(StackTraceElement line:e.getStackTrace())if(line.getClassName().startsWith("net.lumadsd."))log(line.toString());

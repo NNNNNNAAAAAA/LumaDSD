@@ -58,6 +58,7 @@ final class LibraryMenu {
         ui.add(tools,ui.button("＋ SMB 音乐库",()->{dlg.dismiss();edit(null);}),0,-1,1);
         ui.gap(tools,8);
         ui.add(tools,ui.button("＋ 本地目录",()->{dlg.dismiss();ui.openLocal();}),0,-1,1);
+        option(panel,"在线音乐  ·  自定义源与电台",()->{dlg.dismiss();ui.online.open();});
         if(data.active!=null&&!ui.loading&&ui.current!=null&&!ui.lib.shares(ui.dir)){
             Entry current=data.active;
             String folder=ui.dir;

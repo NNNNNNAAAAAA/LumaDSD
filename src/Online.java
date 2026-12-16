@@ -1,0 +1,378 @@
+package net.lumadsd.tv;
+
+import android.app.*;
+import android.content.*;
+import android.database.*;
+import android.database.sqlite.*;
+import android.net.Uri;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import org.json.*;
+
+/** Source configuration and playback descriptors never become song paths or share credentials. */
+final class Online {
+    static boolean is(String id){return id.startsWith("web-");}
+    private final Main m;
+    private final SharedPreferences prefs;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private volatile boolean closed;
+    private final SQLiteOpenHelper store;
+    private String replacing;
+    Online(Main m){
+        this.m=m;
+        prefs=m.getSharedPreferences("sources",0);
+        store=new SQLiteOpenHelper(m.getApplicationContext(),"sources.db",null,1){
+            public void onCreate(SQLiteDatabase d){
+                d.execSQL("CREATE TABLE payload(source TEXT, path TEXT, data TEXT, PRIMARY KEY(source,path))");
+            }
+            public void onUpgrade(SQLiteDatabase d,int old,int now){}
+        };
+    }
+    void close(){closed=true;worker.shutdownNow();store.close();}
+    private void post(Runnable action){m.runOnUiThread(()->{if(!closed&&!m.isFinishing())action.run();});}
+    private interface Job{void run()throws Exception;}
+    private void run(String error,Job job){
+        worker.execute(()->{
+            try{job.run();}
+            catch(Exception|StackOverflowError e){post(()->m.message(error));}
+        });
+    }
+    void labels(Map<String,String> labels){
+        for(String id:prefs.getAll().keySet())if(is(id))labels.put(id,prefs.getString(id,""));
+    }
+    private void save(String id,String path,JSONObject value)throws Exception{
+        String raw=value.toString();
+        if(raw==null||raw.length()>600000)throw new IOException();
+        store.getWritableDatabase().execSQL("INSERT OR REPLACE INTO payload VALUES(?,?,?)",
+                new Object[]{id,path,raw});
+    }
+    private JSONObject read(String id,String path)throws Exception{
+        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT data FROM payload WHERE source=? AND path=?",new String[]{id,path})){
+            if(!c.moveToFirst())throw new IOException();
+            return new JSONObject(c.getString(0));
+        }
+    }
+    boolean enabled(String id){return prefs.contains(id)&&!prefs.getBoolean("off."+id,false);}
+    private class Grant implements WebAudio.Access{
+        final String id,revision,name;
+        final Set<String> added=new HashSet<>();
+        final Set<String> denied=new HashSet<>();
+        Grant(String id,String label){
+            this.id=id;name=label;revision=id==null?"":prefs.getString("rev."+id,"");
+        }
+        void check()throws IOException{
+            if(closed||Thread.currentThread().isInterrupted()||id!=null&&
+                    (!enabled(id)||!revision.equals(prefs.getString("rev."+id,""))))throw new IOException();
+        }
+        public synchronized void allow(String host)throws IOException{
+            check();
+            if(added.contains(host)||(id!=null&&prefs.getStringSet("hosts."+id,Collections.emptySet()).contains(host)))return;
+            if(denied.contains(host)||added.size()+denied.size()>=4)throw new IOException();
+            CompletableFuture<Boolean> answer=new CompletableFuture<>();
+            post(()->{
+                if(!m.resumed||answer.isDone()){answer.complete(false);return;}
+                AlertDialog dialog=new AlertDialog.Builder(m).setTitle("允许音源访问此域名？")
+                    .setMessage(host+"\n\n音源「"+name+"」可以向它发送搜索词、选曲信息和网络请求。只允许你信任的域名。")
+                    .setPositiveButton("允许并记住",(d,i)->answer.complete(true))
+                    .setNegativeButton("拒绝",null).setOnDismissListener(d->answer.complete(false)).show();
+                answer.thenRun(()->post(()->dialog.dismiss()));
+            });
+            boolean ok=false;
+            try{ok=answer.get(30,TimeUnit.SECONDS);}catch(Exception ignored){}
+            finally{answer.complete(false);}
+            check();
+            if(!ok){denied.add(host);throw new IOException();}
+            added.add(host);
+            if(id!=null){
+                Set<String> hosts=new HashSet<>(prefs.getStringSet("hosts."+id,Collections.emptySet()));
+                hosts.add(host);prefs.edit().putStringSet("hosts."+id,hosts).apply();
+            }
+        }
+        JSONObject call(JSONObject data,JSONObject args)throws Exception{
+            check();
+            JSONObject result=PluginService.run(m,data.getString("script"),args.put("name",name),raw->{
+                try{return WebAudio.request(new JSONObject(raw),this,320*1024);}
+                catch(Exception|StackOverflowError ex){return null;}
+            });
+            check();return result;
+        }
+    }
+    Library library(String id){
+        Library l=new Library("online","","",null);
+        l.online=path->{
+            Grant g=new Grant(id,prefs.getString(id,""));g.check();
+            JSONObject data=read(id,""),item=read(id,path);
+            String link;
+            if(data.has("script")){
+                JSONObject args=new JSONObject().put("op","resolve").put("item",item)
+                    .put("quality",prefs.getString("quality."+id,""));
+                Object result=g.call(data,args).get("url");
+                if(!(result instanceof String))throw new IOException();
+                link=(String)result;
+            }else link=item.getString("url");
+            return new WebAudio(link,g);
+        };
+        return l;
+    }
+    void open(){
+        LinearLayout box=m.line(true);
+        box.setPadding(m.px(16),m.px(8),m.px(16),m.px(8));
+        ScrollView scroll=new ScrollView(m);scroll.addView(box);
+        AlertDialog d=new AlertDialog.Builder(m).setTitle("在线音乐").setView(scroll)
+                .setNegativeButton("返回",(v,i)->m.libraries.open()).create();
+        LinearLayout actions=m.line(false);m.add(box,actions,-1,44,0);
+        m.add(actions,m.button("＋ 导入音源",()->{d.dismiss();importMenu(null);}),0,-1,1);
+        m.gap(actions,8);
+        m.add(actions,m.button("＋ 直链或电台",()->{d.dismiss();direct();}),0,-1,1);
+        Map<String,String> map=new TreeMap<>();labels(map);
+        if(map.isEmpty()){
+            TextView tip=m.text("可导入 MusicFree、洛雪 JS 脚本和 JSON、M3U 歌单。也可以直接添加 HTTPS 音频地址。",15,Main.MUTED);
+            tip.setSingleLine(false);m.gap(box,16);m.add(box,tip,-1,-2,0);
+        }else if(map.keySet().stream().anyMatch(k->enabled(k)&&!"LX".equals(prefs.getString("kind."+k,"")))){
+            m.gap(box,8);m.add(box,m.button("搜索已启用的音源",()->{
+                d.dismiss();m.shelf.input("将搜索词交给启用的 MusicFree 源，同时筛选歌单","歌曲或歌手",q->searchAll(map,q));
+            }),-1,42,0);
+        }
+        for(String id:map.keySet()){
+            m.gap(box,10);
+            LinearLayout row=m.line(false);m.add(box,row,-1,58,0);
+            TextView b=m.button(map.get(id)+"\n"+prefs.getString("kind."+id,"")+(enabled(id)?"":" · 已停用"),
+                ()->{d.dismiss();if(enabled(id))browse(id);else manage(id);});
+            b.setSingleLine(false);b.setMaxLines(2);m.add(row,b,0,-1,1);m.gap(row,8);
+            m.add(row,m.button("管理",()->{d.dismiss();manage(id);}),60,-1,0);
+        }
+        d.show();
+    }
+    private void manage(String id){
+        boolean on=enabled(id);
+        String kind=prefs.getString("kind."+id,""),q=prefs.getString("quality."+id,"");
+        String[] names={on?"停用":"启用","重命名","更新音源","域名授权","移除此源", "音质 · "+(q.isEmpty()?"自动":q)};
+        m.shelf.select(prefs.getString(id,""),"歌单".equals(kind)?Arrays.copyOf(names,5):names,i->{
+            if(i==0){prefs.edit().putBoolean("off."+id,on).apply();if(on)stop(id,false);open();}
+            if(i==1)m.shelf.input("重命名","新名称",s->{prefs.edit().putString(id,SourceFormat.label(s)).apply();open();});
+            if(i==2)importMenu(id);
+            if(i==3){
+                String hosts=String.join("\n",prefs.getStringSet("hosts."+id,Collections.emptySet()));
+                new AlertDialog.Builder(m).setTitle("已授权域名").setMessage(hosts.isEmpty()?"暂无授权":hosts)
+                    .setPositiveButton("全部撤销",(d,n)->{
+                        prefs.edit().remove("hosts."+id).putString("rev."+id,UUID.randomUUID().toString()).apply();
+                        stop(id,false);open();
+                    }).setNegativeButton("返回",null).show();
+            }
+            if(i==4)new AlertDialog.Builder(m).setTitle("移除此源及相关收藏、队列记录？")
+                .setPositiveButton("移除",(d,n)->{
+                    SharedPreferences.Editor edit=prefs.edit();
+                    for(String key:new String[]{"","rev.","off.","hosts.","quality.","kind."})edit.remove(key+id);
+                    edit.apply();stop(id,true);
+                    run("清理失败",()->store.getWritableDatabase().delete("payload","source=?",new String[]{id}));
+                    m.shelf.serial.execute(()->{m.shelf.db.remove(id);post(m.shelf::changed);});open();
+                }).setNegativeButton("取消",null).show();
+            if(i==5){
+                String[] choices="LX".equals(kind)?new String[]{"自动","flac24bit","flac","320k","128k"}:
+                    new String[]{"自动","super","high","standard","low"};
+                m.shelf.select("下次播放生效",choices,n->{prefs.edit().putString("quality."+id,n==0?"":choices[n]).apply();open();});
+            }
+        });
+    }
+    private void stop(String id,boolean remove){
+        if(m.queue.isEmpty())return;
+        Song playing=m.queue.get(m.index);
+        if(id.equals(playing.id)&&m.song!=null){
+            m.song.cancel();m.song=null;m.cancelWarm();m.queueId=null;m.queueLib=null;
+            m.audio.abandonAudioFocusRequest(m.focus);m.play.setText("播放");m.status.setText("已停止");
+            m.getWindow().clearFlags(128);m.lyrics.reset();m.syncPlayer();
+        }
+        if(remove){
+            m.queue.removeIf(s->id.equals(s.id));
+            if(m.queue.isEmpty()){m.clearQueue();return;}
+            m.index=Math.max(0,m.queue.indexOf(playing));
+            if(id.equals(playing.id)){m.resumeMs=0;m.title.setText(m.queue.get(m.index).title);m.syncPlayer();}
+        }
+    }
+    private void direct(){
+        m.shelf.input("音频文件或直播流","https://",url->{
+            try{WebAudio.url(url);}catch(Exception e){m.message("请输入公网 HTTPS 直链");return;}
+            m.shelf.input("为直链命名","曲名或电台名",name->run("无法添加直链",()->{
+                JSONObject data=SourceFormat.parse(url).put("name",SourceFormat.label(name));
+                data.getJSONArray("tracks").getJSONObject(0).put("title",SourceFormat.label(name));
+                install(null,data);
+            }));
+        });
+    }
+    private void importMenu(String id){
+        m.shelf.select(id==null?"导入自定义源":"更新并重新授权",new String[]{"选择文件 · JS / JSON / M3U","从 HTTPS 地址导入","粘贴脚本或歌单"},i->{
+            if(i==0){
+                replacing=id;
+                try{m.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),72);}
+                catch(ActivityNotFoundException e){m.message("设备缺少文件选择器，请用地址或粘贴导入");}
+            }else if(i==1)m.shelf.input("下载音源定义，更新时需重新导入","https://",url->
+                run("无法获取音源，请检查公网 HTTPS 直链与文件大小",()->{
+                    String host=WebAudio.url(url).host();
+                    String raw=WebAudio.request(new JSONObject().put("url",url),h->{if(!host.equals(h))throw new IOException();},SourceFormat.LIMIT);
+                    preview(id,raw);
+                }));
+            else{
+                EditText text=new EditText(m);
+                text.setHint("粘贴完整 JS、JSON 或 M3U");
+                text.setSingleLine(false);text.setMinLines(3);text.setMaxLines(6);
+                text.setSaveEnabled(false);
+                new AlertDialog.Builder(m).setTitle("音源内容").setView(text).setNegativeButton("取消",null)
+                    .setPositiveButton("继续",(d,n)->{
+                        String raw=text.getText().toString();
+                        run("无法识别此音源",()->preview(id,raw));
+                    }).show();
+            }
+        });
+    }
+    void importFile(Uri uri){
+        String id=replacing;replacing=null;
+        if(!"content".equals(uri.getScheme()))return;
+        run("无法导入，请检查格式与大小（最大 320 KiB）",()->{
+            try(InputStream in=m.getContentResolver().openInputStream(uri)){
+                preview(id,new String(WebAudio.read(in,SourceFormat.LIMIT),StandardCharsets.UTF_8));
+            }
+        });
+    }
+    private void preview(String id,String raw)throws Exception{
+        JSONObject data=SourceFormat.parse(raw);
+        boolean js=data.has("script");
+        String note=js?"仅导入可信脚本。脚本会在隔离进程中运行，可向获准域名发送搜索词和歌曲信息。不支持登录和完整 Node 环境。":
+            data.getJSONArray("tracks").length()+" 个条目 · 播放时确认域名";
+        post(()->new AlertDialog.Builder(m).setTitle((id==null?"导入":"更新")+" · "+data.optString("name"))
+            .setMessage(note).setNegativeButton("取消",null).setPositiveButton(js?"检测并导入":"导入",(d,i)->
+                run("导入失败，脚本未提供支持的接口、依赖缺失或运行超时",()->install(id,data))).show());
+    }
+    private void install(String old,JSONObject data)throws Exception{
+        String id=old==null?"web-"+UUID.randomUUID():old;
+        Grant g=new Grant(null,data.getString("name"));
+        if(data.has("script")){
+            JSONObject info=g.call(data,new JSONObject().put("op","init"));
+            String kind=info.getString("kind");
+            if("LX".equals(kind)&&info.getJSONObject("sources").length()>0)data.put("sources",info.getJSONObject("sources"));
+            else if("MusicFree".equals(kind))data.put("name",SourceFormat.label(info.optString("name",g.name)));
+            else throw new IOException();
+            data.put("kind",kind);
+        }
+        String name=data.getString("name"),kind=data.getString("kind");
+        if(old!=null&&!kind.equals(prefs.getString("kind."+old,"")))throw new IOException();
+        if(name.isEmpty()||closed)throw new IOException();
+        save(id,"",data);
+        prefs.edit().putString(id,name).putString("kind."+id,kind).putString("rev."+id,UUID.randomUUID().toString())
+            .putStringSet("hosts."+id,g.added).apply();
+        post(()->{if(old!=null)stop(old,false);m.message(kind+" · "+name+" 已就绪");open();});
+    }
+    private void browse(String id){
+        String kind=prefs.getString("kind."+id,"");
+        if("MusicFree".equals(kind)){
+            m.shelf.input("搜索 · "+prefs.getString(id,""),"歌曲或歌手",q->search(id,q,1));return;
+        }
+        run("无法读取音源",()->{
+            JSONObject data=read(id,"");
+            if(data.has("tracks")){show(items(id,data.getJSONArray("tracks"),""),null);return;}
+            JSONObject sources=data.getJSONObject("sources");
+            ArrayList<String> keys=new ArrayList<>();sources.keys().forEachRemaining(keys::add);
+            Map<String,String> labels=new HashMap<>();
+            labels.put("tx","QQ 音乐");labels.put("wy","网易云音乐");labels.put("kw","酷我");
+            labels.put("kg","酷狗");labels.put("mg","咪咕");labels.put("local","自定义");
+            post(()->m.shelf.select("洛雪 · 选择平台",keys.stream().map(k->labels.getOrDefault(k,k)).toArray(String[]::new),
+                n->lx(id,keys.get(n))));
+        });
+    }
+    private void lx(String id,String key){
+        Runnable manual=()->m.shelf.input("输入平台曲目 ID 或 musicInfo 对象","songmid 或 JSON",str->
+            run("曲目信息缺少 songmid",()->{
+                JSONObject info=str.startsWith("{")?new JSONObject(str):new JSONObject().put("songmid",str);
+                show(items(id,new JSONArray().put(SourceFormat.lx(key,info)),""),null);
+            }));
+        if(key.equals("tx")||key.equals("wy")){
+            m.shelf.select("选择歌曲",new String[]{"搜索平台曲目","填写曲目 ID 或 musicInfo"},n->{
+                if(n==1){manual.run();return;}
+                m.shelf.input(key.equals("tx")?"搜索 QQ 音乐":"搜索网易云音乐","歌曲或歌手",q->
+                    run("搜索失败，请检查授权或改用编号",()->{
+                        Grant g=new Grant(id,prefs.getString(id,""));
+                        JSONArray rows=SourceFormat.lookup(key,q,g).getJSONArray("tracks");
+                        show(items(id,rows,""),null);
+                    }));
+            });
+        }else manual.run();
+    }
+    private JSONObject searchPage(String id,String q,int page)throws Exception{
+        Grant g=new Grant(id,prefs.getString(id,""));
+        return g.call(read(id,""),new JSONObject().put("op","search").put("query",q).put("page",page));
+    }
+    private void search(String id,String q,int page){
+        m.message("搜索中…");
+        run("搜索失败，请检查插件依赖、域名授权和网络",()->{
+            JSONObject result=searchPage(id,q,page);
+            show(items(id,result.getJSONArray("tracks"),""),result.optBoolean("more")?()->search(id,q,page+1):null);
+        });
+    }
+    private void searchAll(Map<String,String> map,String q){
+        m.message("搜索中…");
+        run("搜索失败",()->{
+            ArrayList<Choice> results=new ArrayList<>();
+            int failed=0;
+            for(String id:map.keySet()){
+                if(closed)return;
+                String kind=prefs.getString("kind."+id,"");
+                if(!enabled(id)||kind.equals("LX"))continue;
+                try{
+                    boolean list="歌单".equals(kind);
+                    JSONObject page=list?read(id,""):searchPage(id,q,1);
+                    results.addAll(items(id,page.getJSONArray("tracks"),list?q:""));
+                }catch(Exception e){failed++;}
+            }
+            if(failed>0)post(()->m.message("部分音源无法响应"));
+            show(results,null);
+        });
+    }
+    private static class Choice{
+        Song song;JSONObject row;String label;
+    }
+    private ArrayList<Choice> items(String id,JSONArray rows,String filter)throws Exception{
+        ArrayList<Choice> list=new ArrayList<>();
+        String name=prefs.getString(id,"");
+        HashSet<String> seen=new HashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||row.optString("title").trim().isEmpty())continue;
+            Song s=new Song(id,SourceFormat.path(row));
+            s.title=SourceFormat.label(row.optString("title"));
+            s.artist=SourceFormat.label(row.optString("artist"));
+            s.album=SourceFormat.label(row.optString("album"));
+            if(!s.label().toLowerCase(Locale.ROOT).contains(filter.toLowerCase(Locale.ROOT))||!seen.add(s.key()))continue;
+            Choice c=new Choice();c.song=s;c.row=row;
+            c.label=s.title+"\n"+(s.artist.isEmpty()?"":s.artist+" · ")+name;
+            list.add(c);
+        }
+        return list;
+    }
+    private void show(ArrayList<Choice> list,Runnable next){
+        post(()->{
+            if(list.isEmpty()){m.message("没有匹配曲目");return;}
+            ArrayList<String> names=new ArrayList<>();
+            for(Choice c:list)names.add(c.label);
+            if(next!=null)names.add("下一页");
+            m.shelf.select("在线音乐 · "+list.size()+" 首",names.toArray(new String[0]),n->{
+                if(n==list.size()){next.run();return;}
+                run("无法载入在线队列",()->{
+                    ArrayList<Song> queue=new ArrayList<>();
+                    SQLiteDatabase db=store.getWritableDatabase();
+                    db.beginTransaction();
+                    try{
+                        for(Choice c:list){
+                            if(!enabled(c.song.id))throw new IOException();
+                            save(c.song.id,c.song.path,c.row);queue.add(c.song);
+                        }
+                        db.setTransactionSuccessful();
+                    }finally{db.endTransaction();}
+                    post(()->{m.shelf.dismissMenu();m.play(queue,n);});
+                });
+            });
+        });
+    }
+}

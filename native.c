@@ -25,7 +25,7 @@ static int pull(void *data,uint8_t *buf,int n) {
     Audio *a=data;
     JNIEnv *e=a->env;
     n=FFMIN(n,262144);
-    if(a->offset>=a->size)return AVERROR_EOF;
+    if(a->size>=0&&a->offset>=a->size)return AVERROR_EOF;
     int count=(*e)->CallIntMethod(e,a->job,a->read,a->array,a->offset,n);
     if((*e)->ExceptionCheck(e)){(*e)->ExceptionClear(e);return AVERROR(EIO);}
     if(count<0)return AVERROR_EXIT;
@@ -106,7 +106,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
     AVFrame *frame=av_frame_alloc();
     AVChannelLayout layout={0};
     uint8_t *buffer=av_malloc(262144);
-    AVIOContext *io=buffer?avio_alloc_context(buffer,262144,0,&a,pull,NULL,move):NULL;
+    AVIOContext *io=buffer?avio_alloc_context(buffer,262144,0,&a,pull,NULL,size<0?NULL:move):NULL;
     if(!io)av_free(buffer);
     if(!io||!fmt||!pkt||!frame||!a.array)goto done;
     fmt->pb=io;

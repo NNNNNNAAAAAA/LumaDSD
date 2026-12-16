@@ -2,6 +2,9 @@
 
 The MIT license applies to original LumaDSD code. The packages in deps.txt retain their respective licenses. APKs include this file and the license texts in licenses/. No libraries are built from private sources.
 
+- [QuickJS 2026-06-04](https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz), Fabrice Bellard and Charlie Gordon, MIT. Only the engine is linked into libsource.so. The QuickJS command line, standard library and OS bindings are excluded.
+- [OkHttp 3.14.9](https://github.com/square/okhttp/tree/parent-3.14.9) and [Okio 1.17.5](https://github.com/square/okio/tree/okio-parent-1.17.5), Square, Inc., Apache License 2.0.
+
 - [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/n8.1.3), copyright the FFmpeg developers. The APK dynamically links libffmpeg.so from [ffmpeg-standard 8.1.3-r1](https://github.com/yearsyan/ffmpeg-android-build), whose Maven metadata declares LGPL 2.1. See [the build recipes and components](https://github.com/yearsyan/ffmpeg-android-build) and [FFmpeg licensing](https://ffmpeg.org/legal.html). No modifications to FFmpeg.
 - [jcifs-ng 2.1.10](https://github.com/AgNO3/jcifs-ng), copyright the jCIFS and jcifs-ng contributors, LGPL. [Source archive](https://repo.maven.apache.org/maven2/eu/agno3/jcifs/jcifs-ng/2.1.10/jcifs-ng-2.1.10-sources.jar).
 - [Bouncy Castle 1.76](https://github.com/bcgit/bc-java/tree/r1rv76), copyright The Legion of the Bouncy Castle Inc., Bouncy Castle License.

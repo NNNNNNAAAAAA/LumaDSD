@@ -209,6 +209,7 @@ final class CollectionPage extends LinearLayout {
             labels.put(e.id,e.name);owners.put(e.id,m.catalog.owner(e).id);
         }
         labels.put(Index.OFF,"离线下载");owners.put(Index.OFF,Index.OFF);
+        m.online.labels(labels);
         if(all.isEmpty())empty.setText("正在读取曲库…");
         loading=true;
         shelf.serial.execute(()->{

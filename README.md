@@ -23,6 +23,25 @@
 - **切换和管理**　在「音乐源」中点名称切换，圆点标记当前库。库中有多个目录时可分别打开，每个目录都记住上次浏览的位置。「继续浏览原位置」可回到原连接。点「管理」可改名、编辑 SMB 连接、打开根目录或移除配置。旧版保存的连接会自动迁移。
 - **独立保存**　添加目录时会沿用当时的地址和加密登录信息，之后修改原连接不会改动已收录目录。移除目录或库都不会删除音乐文件。多个目录共用本地授权时，移除最后一条引用才会释放授权。
 
+## 在线音乐
+
+进入「音乐源」→「在线音乐」。可用「直链或电台」添加 HTTPS 音频流，或用「导入音源」打开本机文件、下载 HTTPS 直链、粘贴多行内容。首次访问新域名要在前台确认。仅导入自己信任、获准使用的来源。应用不附带第三方音源脚本。
+
+| 导入类型 | 使用方法 |
+|---|---|
+| [MusicFree](https://musicfree.catcat.work/plugin/protocol.html) JS | 支持 CommonJS 的 search 和 getMediaSource、首选音质和翻页。单个源可单独搜索，聚合搜索取已启用 MusicFree 源的第一页并筛选静态歌单。 |
+| [洛雪](https://lxmusic.toside.cn/mobile/custom-source) JS | 支持 lx 的 inited、request、musicUrl 和 qualitys。选脚本声明的平台，输入曲目 ID 或含 songmid 的 musicInfo JSON。QQ 音乐和网易云还能按关键词查曲目，解析地址由脚本完成。 |
+| M3U / M3U8 | UTF-8 的直链列表，支持 EXTINF 标题。不支持 HLS 切片清单。 |
+| JSON | 可用下方格式或直接给出 tracks 数组。单个文件最大 320 KiB，最多 1,000 首。 |
+
+```json
+{"name":"示例歌单","tracks":[{"title":"示例曲目","artist":"示例歌手","url":"https://example.org/song.flac"}]}
+```
+
+示例地址需要换成自己的音频直链。点结果建立播放队列，可加入本机歌单、收藏并使用歌词。能否定位取决于服务器的长度、分段读取能力和音频封装。直播没有固定时长。音质请求以插件声明为准，实际音频格式看播放页。管理菜单可切换音质、停用、重命名、撤销域名授权、手动更新或移除。更新需重新选择同类定义，移除会清理该源在本机的队列、收藏及歌单记录。
+
+脚本由独立的 Android 隔离进程执行。每次新建 QuickJS 环境，限时、限内存和请求次数。支持部分 axios、qs、lx.request 的 HTTPS GET 和 POST。仅允许经确认的公网域名和 443 端口。没有完整 Node、浏览器、登录、Cookie、自定义请求头、加密模块或本地文件接口。脚本本身、曲目信息及可能带临时参数的地址保存在应用私有目录。请勿在音源中放账号、密钥或私人链接。域名授权允许该脚本向对应服务发送请求，包括关键词、选曲和网络地址。导入地址会在下载定义时直接访问。平台接口和地区限制会影响可用性。
+
 ## 导航
 
 首页的「曲库」浏览已索引曲目，「音乐源」管理 SMB 与本地目录，「队列」查看当前播放顺序，「设置」调整全局偏好。电视左侧保留播放控制，右侧显示文件、曲库或歌词。返回键逐层返回。手机点底部迷你播放器进入正在播放页面。
@@ -117,7 +136,7 @@ python qa/test_core.py
 python qa/test_stream.py
 ```
 
-首次构建从 Maven Central 获取 deps.txt 指定的依赖并验证 SHA-256。默认使用本地开发签名。要发布，设置 LUMA_KEYSTORE 和 LUMA_STORE_PASS 环境变量，使用仅包含一个签名别名且密钥密码与库密码一致的本机密钥库。运行 `.\build.ps1 -Release` 和 `python qa/check_release.py`。确认版本和公开文件后，将三个正式 APK 及 SHA256SUMS.txt 附到同版本的 GitHub 正式 Release，标签格式为 `v主版本.次版本.修订号`。每次升级须同时增加 AndroidManifest.xml 中的 versionCode 和 versionName。
+首次构建从 Maven Central 获取 deps.txt 指定的依赖，从作者官网下载 QuickJS 源码并验证 SHA-256。默认使用本地开发签名。要发布，设置 LUMA_KEYSTORE 和 LUMA_STORE_PASS 环境变量，使用仅包含一个签名别名且密钥密码与库密码一致的本机密钥库。运行 `.\build.ps1 -Release` 和 `python qa/check_release.py`。确认版本和公开文件后，将三个正式 APK 及 SHA256SUMS.txt 附到同版本的 GitHub 正式 Release，标签格式为 `v主版本.次版本.修订号`。每次升级须同时增加 AndroidManifest.xml 中的 versionCode 和 versionName。
 
 如需检查覆盖升级，保留 dist 中的上版安装包，再运行 `python qa/check_release.py --previous 0.9.1`，将版本号替换为待验证的旧版。脚本会逐个比较包名、版本号和签名。
 

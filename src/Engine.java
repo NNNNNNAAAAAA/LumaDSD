@@ -16,7 +16,7 @@ final class Engine implements Runnable {
     volatile Song item;
     final String path;
     final int route;
-    private Library.Input src;
+    private volatile Library.Input src;
     private volatile ReadAhead ahead;
     private long nextByte;
     private boolean prime,held,highRate;
@@ -61,6 +61,7 @@ final class Engine implements Runnable {
     }
     void cancel(){
         cancelled=true;gate.countDown();
+        if(src!=null&&src.web!=null)src.web.cancel();
         ReadAhead a=ahead;
         if(a!=null)a.close();
     }
@@ -153,7 +154,7 @@ final class Engine implements Runnable {
                 }
             }
             if(count>0)nextByte=at+count;
-            if(at==0&&count>=20){
+        if(at==0&&count>=20&&src.size>0){
                 ByteBuffer header=ByteBuffer.wrap(b);
                 if(header.getInt(0)==0x46524d38)shortFile=header.getLong(4)>src.size-12;
                 if(header.getInt(0)==0x44534420)shortFile=Long.reverseBytes(header.getLong(12))>src.size;
@@ -162,7 +163,7 @@ final class Engine implements Runnable {
         }catch(ReadAhead.Permanent e){
             restart=e.reset;error=e.getMessage();return -1;
         }catch(Exception e){
-            error=library.local()?"本地读取失败，请检查文件或目录授权":
+            error=library.online!=null?"在线音频读取中断":library.local()?"本地读取失败，请检查文件或目录授权":
                 SmbIssue.of(e).message(false,ahead!=null&&ahead.retryCount()>0);
             return -1;
         }
@@ -188,7 +189,8 @@ final class Engine implements Runnable {
         if(ms>0&&item.from>=ms){error="分轨时间超出文件";return 0;}
         if(duration>0&&request.get()>=duration+item.from)request.set(item.from);
         boolean dsd=codec.startsWith("dsd")||codec.equals("dst");
-        if(!library.local()){
+        if(src.size<0)duration=0;
+        if(!library.local()&&src.size>0){
             // Use full-file duration for CUE sheets. Probing and local files never start a producer.
             prime=previous==null;
             Runtime heap=Runtime.getRuntime();
@@ -472,6 +474,7 @@ final class Engine implements Runnable {
         String diagnostics="";
         try{
             src=library.new Input(path,true);
+            if(src.size<0){request.set(-1);startPosition=0;}
             String result=stream(src.size,false);
             if(error==null&&!boundary){
                 if(shortFile)error="文件可能已截断，请核对原文件";
@@ -480,19 +483,20 @@ final class Engine implements Runnable {
             if(error==null&&written==0)error="没有可解码的音频";
         }catch(LinkageError e){error="无法加载解码器，请核对安装包";}
         catch(Exception e){
-            error=library.local()?"无法打开音轨，请检查文件与目录授权":SmbIssue.of(e).message(true,false);
+            error=library.online!=null?"在线音源不可用，请检查音质、域名授权和网络":library.local()?"无法打开音轨，请检查文件与目录授权":SmbIssue.of(e).message(true,false);
         }
         finally{
             // The producer closes the handle after any in-flight read. Never block the UI on SMB.
             if(ahead!=null){
-                if(error!=null&&!cancelled)diagnostics="\n"+ahead.stats()+stalls();
+                if(error!=null&&!cancelled)diagnostics="\n"+(library.online!=null?
+                        ahead.stats().replace("SMB","HTTPS"):ahead.stats())+stalls();
                 ahead.close();
             }
             else if(src!=null)try{src.close();}catch(Exception ignored){}
         }
         if(!waitTurn()){releasePrior(false);release();return;}
         long retryAt=error==null?0:checkpoint();
-        String report=error==null?null:(library.local()?"本地":"SMB")+"  ·  "+error+
+        String report=error==null?null:(library.online!=null?"在线":library.local()?"本地":"SMB")+"  ·  "+error+
                 "\n断点    "+ui.time(retryAt)+diagnostics;
         try{
             if(error==null){

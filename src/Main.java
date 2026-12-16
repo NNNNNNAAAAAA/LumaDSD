@@ -32,6 +32,7 @@ public class Main extends Activity {
     Library lib,queueLib;
     Catalog catalog;
     LibraryMenu libraries;
+    Online online;
     String queueId;
     int route;
     long resumeMs,lastSaved;
@@ -83,7 +84,7 @@ public class Main extends Activity {
         updates=new Updates(this);
         scale=PHONE?Math.min(getResources().getDisplayMetrics().widthPixels/382f,getResources().getDisplayMetrics().heightPixels/615f):Math.min(getResources().getDisplayMetrics().widthPixels/960f,getResources().getDisplayMetrics().heightPixels/540f);
         prefs=getSharedPreferences("library",MODE_PRIVATE);local=new File(getExternalFilesDir(null),"Music");
-        route=prefs.getInt("route",0);shelf=new Shelf(this);lyrics=new Lyrics(this);
+        route=prefs.getInt("route",0);shelf=new Shelf(this);lyrics=new Lyrics(this);online=new Online(this);
         audio=getSystemService(AudioManager.class);
         focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTR).setOnAudioFocusChangeListener(change->{
             if(change<0&&song!=null&&!song.paused)pause(true);
@@ -262,7 +263,7 @@ public class Main extends Activity {
         if(resumed&&song!=null){
             long at=song.position(),len=song.duration;
             clock.setText(song.reconnecting()?"重连中 · "+time(at):song.seeking&&!song.paused?
-                "定位中 · "+time(at):song.buffering&&!song.paused?"缓冲中 · "+time(at):time(at)+" / "+time(len));
+                "定位中 · "+time(at):song.buffering&&!song.paused?"缓冲中 · "+time(at):time(at)+" / "+(len==0?"--:--":time(len)));
             if(len>0&&!bar.isPressed())bar.setProgress((int)Math.min(1000,at*1000/len));
             if(len>0)bar.setSecondaryProgress((int)Math.min(1000,(at+song.bufferedMs())*1000/len));
         }
@@ -308,6 +309,7 @@ public class Main extends Activity {
     }
     protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==72&&result==RESULT_OK&&data!=null&&data.getData()!=null)online.importFile(data.getData());
         if(request==71&&result==RESULT_OK&&data!=null&&data.getData()!=null){
             try{
                 android.net.Uri uri=data.getData();
@@ -433,6 +435,7 @@ public class Main extends Activity {
     }
     void play(ArrayList<Song> songs,int at){
         if(songs.isEmpty())return;
+        if(Online.is(songs.get(at).id)&&!online.enabled(songs.get(at).id)){message("请先启用此音源");return;}
         if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){message("暂时无法获取音频焦点");return;}
         queue.clear();queue.addAll(songs);resumeMs=0;
         ArrayList<Song> copy=new ArrayList<>(queue);
@@ -480,6 +483,9 @@ public class Main extends Activity {
     }
     void begin(int at,long resume,Engine prior){
         Song selected=queue.get(at);
+        if(Online.is(selected.id)&&!online.enabled(selected.id)){
+            message("请先启用此音源");if(song==null)audio.abandonAudioFocusRequest(focus);return;
+        }
         Library origin=prior!=null?warm.library:selected.id.equals(queueId)&&queueLib!=null?queueLib:shelf.source(selected.id);
         if(origin==null){message("音乐库已不可用，请检查连接");return;}
         if(prior==null){
@@ -516,6 +522,7 @@ public class Main extends Activity {
         if(sleeve.bitmap==null)Covers.load(this,job);
         if(index+1<queue.size()&&repeat<2&&route<3){
             Song next=queue.get(index+1);
+            if(Online.is(next.id)||Online.is(s.id))return;
             if(s.followedBy(next))return;
             Library origin=queueId.equals(next.id)?queueLib:shelf.source(next.id);
             if(origin!=null){warm=new Engine(this,origin,next);player.execute(warm);}
@@ -605,6 +612,7 @@ public class Main extends Activity {
     }
     protected void onStop(){super.onStop();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){
+        if(online!=null)online.close();
         if(lyrics!=null)lyrics.providers.close();
         if(settingsPage!=null)settingsPage.dismiss();
         epoch++;cancelWarm();shelf.remember();shelf.close();extras.shutdownNow();if(song!=null)song.cancel();song=null;MusicService.refresh(this);timer.removeCallbacksAndMessages(null);browser.shutdownNow();localBrowser.shutdownNow();player.shutdown();

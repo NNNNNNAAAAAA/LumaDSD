@@ -1,7 +1,7 @@
 """Build a separate, non-launchable test APK from the same decoder and SMB code.
 First run build.ps1 -Variants tv32,tv64,mobile64 for the native libraries.
 The audio APK has a separate package, debug signing and a silent PCM sink.
-The TV navigation APK contains no native libraries and needs no network.
+The TV navigation APK includes the isolated script engine and needs no network.
 """
 import argparse
 import fixtures
@@ -29,6 +29,7 @@ keys_manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/a
  <application android:allowBackup="false" android:label="Luma navigation check"
     android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:icon="@drawable/icon">
   <activity android:name="net.lumadsd.tv.Main" android:screenOrientation="landscape" android:exported="false"/>
+  <service android:name="net.lumadsd.tv.PluginService" android:isolatedProcess="true" android:process=":source" android:exported="false"/>
  </application>
  <instrumentation android:name="net.lumadsd.tv.TvKeys" android:targetPackage="net.lumadsd.keys"/>
 </manifest>'''
@@ -66,7 +67,9 @@ def build(abi):
         with TemporaryDirectory(dir='local') as tmp:
             tv = Path('out/tv64-debug')
             package(Path(tmp),abi,keys_manifest,
-                    [tv/'Variant.java','qa/TvKeys.java',*sorted(Path('src').glob('*.java'))],[tv/'res.zip'])
+                    [tv/'Variant.java','qa/TvKeys.java',*sorted(Path('src').glob('*.java'))],[tv/'res.zip'],
+                    [('assets/bridge.js','assets/bridge.js'),
+                     (tv/'pack/lib/arm64-v8a/libsource.so','lib/arm64-v8a/libsource.so')])
         return
     arch = {'tv32':'armeabi-v7a','tv64':'arm64-v8a','mobile64':'arm64-v8a'}[abi]
     with TemporaryDirectory(dir='local') as tmp:
@@ -89,7 +92,7 @@ def build(abi):
         (tmp/'Engine.java').write_text(engine,encoding='utf-8')
         sources = [tmp/'Engine.java','qa/DeviceCheck.java','qa/DeviceStress.java']
         sources.extend('src/'+n+'.java' for n in
-            ('Song','TagText','Library','ReadAhead','SmbClient','SmbIssue','CueText','Dop','Route','Index','Initials','Han'))
+            ('Song','TagText','Library','WebAudio','ReadAhead','SmbClient','SmbIssue','CueText','Dop','Route','Index','Initials','Han'))
         fixtures.dsd(tmp/'Probe.dsf',None,24)
         assets = [(tmp/'Probe.dsf','assets/Probe.dsf')]
         for lib in ('libffmpeg.so','libluma.so'):

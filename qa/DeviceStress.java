@@ -132,14 +132,14 @@ final class DeviceStress {
             require(worker.isAlive()&&now()<end,label);Thread.sleep(10);
         }
     }
-    static void stress(Main host,boolean network)throws Exception{
+    static void stress(Main host,boolean network,int seeks,int switches)throws Exception{
         File dir=host.getFilesDir();
         if(!network)for(int i=0;i<2;i++)make(dir,i);
         Library lib=new Library(network?"127.0.0.1:14458/Fixture":"local","","",dir);
         host.check.log("stress source="+(network?"SMB":"local"));
         int maxFd=0,minFd=Integer.MAX_VALUE,under=0;
         long worst=0;
-        for(int count=0;count<=50;count++){
+        for(int count=0;count<=switches;count++){
             if(count%5==0)host.check.powerCheck();
             require(!host.audio.isMusicActive(),"busy");
             host.reset();
@@ -150,7 +150,9 @@ final class DeviceStress {
             decoder.start();
             try{
                 until(decoder,()->host.verified==0,"start");
-                if(count==0)for(int i=0;i<60;i++){
+                int lastUnder=0;
+                if(count==0)for(int i=0;i<seeks;i++){
+                    if(i>0&&i%60==0)host.check.powerCheck();
                     int target=(i%2==0?13000:1000)+(i*100)%5000;
                     long start=now();
                     if(i%6==0)e.paused=true;
@@ -163,15 +165,22 @@ final class DeviceStress {
                     }
                     until(decoder,()->host.verified==target,"seek");
                     if(i%3==0)until(decoder,()->e.position()>=target+40,"head after seek");
-                    worst=Math.max(worst,now()-start);
+                    long delay=now()-start;
+                    int current=e.track.getUnderrunCount();
+                    if(current>lastUnder)host.check.log("underrun at seek="+(i+1)+" latencyMs="+delay+
+                        " pausedSeek="+(i%6==0)+" head="+e.head()+" added="+(current-lastUnder));
+                    lastUnder=current;
+                    worst=Math.max(worst,delay);
                 }
                 Thread.sleep(120);
                 AudioTrack track=e.track;
                 require(track!=null&&decoder.isAlive(),"track");
-                under+=track.getUnderrunCount();
+                int events=track.getUnderrunCount();
+                if(events>lastUnder)host.check.log("underrun at switch="+count+" added="+(events-lastUnder));
+                under+=events;
                 int fd=fds();
                 maxFd=Math.max(fd,maxFd);minFd=Math.min(fd,minFd);
-                if(count%10==0)host.check.log("switches="+count+" seeks=60 maxMs="+worst+" under="+under+
+                if(count%10==0||count==switches)host.check.log("switches="+count+" seeks="+seeks+" maxMs="+worst+" under="+under+
                     " heapKiB="+heap()+" fd="+fd+" minFd="+minFd+" maxFd="+maxFd);
             }finally{
                 e.cancel();decoder.join(4000);

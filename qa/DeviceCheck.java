@@ -104,6 +104,8 @@ public final class DeviceCheck extends Instrumentation {
         long length=host.crossings>0?96000:e.duration;
         if(!cut&&length>0&&!jumped&&Math.abs(rendered-(length-resume))>120)
             throw new AssertionError("duration");
+        if(!cut&&rendered<=500&&SystemClock.elapsedRealtime()-host.lastWrite>rendered+1500)
+            throw new AssertionError("short clip stalled after its last write");
         if(longRun&&!cut&&(rendered!=7320000||host.position<7318000))
             throw new AssertionError("incomplete endurance run");
         if(jumped&&host.position<jumpSec*1000L)throw new AssertionError("seek");
@@ -127,10 +129,15 @@ public final class DeviceCheck extends Instrumentation {
         int loops=number("loops",1,48),stop=number("stop",0,200),jump=number("jump",0,170);
         int resume=number("resume",0,175000);
         host=new Main(getTargetContext(),this);
+        boolean fixed=number("pcm48",0,1)==1;
+        host.prefs.edit().putBoolean("tvPcm48",fixed).apply();
+        for(int route=0;route<=4;route++)
+            if(Route.fixedPcm(host,route)!=(fixed&&route<2))throw new AssertionError("PCM preference scope");
         if(mode.equals("profiles")){checkOutputs();return;}
         if(mode.equals("library")){DeviceStress.library(host);return;}
         if(mode.equals("stress")||mode.equals("stressnet")){
-            DeviceStress.stress(host,mode.equals("stressnet"));
+            host.trace=number("trace",0,1)==1;
+            DeviceStress.stress(host,mode.equals("stressnet"),number("seeks",60,1200),number("switches",50,200));
             return;
         }
         host.route=number("hdmi",0,1);
@@ -171,7 +178,7 @@ public final class DeviceCheck extends Instrumentation {
             default:throw new AssertionError("mode");
         }
         log("mode="+mode+" version="+Build.VERSION.SDK_INT+" bits="+(android.os.Process.is64Bit()?64:32)+
-            " loops="+loops+" start="+track.from+" end="+track.to);
+            " loops="+loops+" start="+track.from+" end="+track.to+" pid="+android.os.Process.myPid());
         for(int i=1;i<=loops;i++){
             play(lib,track,i,stop,jump,resume);
             if(i<loops)Thread.sleep(400);
@@ -245,12 +252,26 @@ final class Main extends ContextWrapper {
     Engine song;
     String failure,notice,routeInfo,report,fault="";
     volatile boolean rebuffered;
-    long retry,frames,position;
+    long retry,frames,position,lastWrite;
     volatile long verified;
     final java.util.zip.CRC32 crc=new java.util.zip.CRC32();
     int crossings;
     final ArrayDeque<Song> adjacent=new ArrayDeque<>();
     boolean done;
+    boolean trace;
+    private long traceTime,traceBytes,traceHead;
+    private int traceUnder;
+    private String previousStage;
+    void sampleSink(AudioTrack t,String stage){
+        if(!trace)return;
+        long now=SystemClock.elapsedRealtimeNanos()/1000;
+        int count=t.getUnderrunCount();
+        long head=Integer.toUnsignedLong(t.getPlaybackHeadPosition());
+        if(count>traceUnder)check.log("sink "+previousStage+" -> "+stage+" inUs="+(now-traceTime)+
+            " state="+t.getPlayState()+" head="+traceHead+"/"+head+" bytes="+traceBytes+"/"+song.written+
+            " paused="+song.paused+" offset="+song.offset+" under="+count);
+        previousStage=stage;traceHead=head;traceBytes=song.written;traceUnder=count;traceTime=now;
+    }
     private ByteBuffer silence=ByteBuffer.allocateDirect(65536);
     private float[][] lanes;
     private int sampled;
@@ -293,20 +314,30 @@ final class Main extends ContextWrapper {
     }
     String time(long ms){return ""+ms;}
     void playing(String in,String out,byte[] image){
+        if(Route.fixedPcm(this,route)){
+            if(song.rate!=48000||song.pcmBits!=16||
+                song.track.getChannelCount()!=(song.path.startsWith("Surround.")?6:2))
+                throw new IllegalStateException("PCM format or channel count");
+        }
         if(!song.path.startsWith("Position"))check.log("format="+in+" => "+out);
         if(song.item.path.startsWith("Surround."))lanes=new float[6][song.rate/10];
     }
     void finished(String error,long at,String report){failure=error;retry=at;this.report=report;done=true;}
     void mutedStart(AudioTrack t){
         if(t.setVolume(0f)!=AudioTrack.SUCCESS)throw new IllegalStateException();
+        sampleSink(t,"beforePlay");
         t.play();
+        sampleSink(t,"play");
     }
     int silentWrite(AudioTrack t,ByteBuffer data,int mode){
         int bytes=data.remaining();
         if(bytes>silence.capacity())silence=ByteBuffer.allocateDirect(bytes);
         silence.clear();silence.limit(bytes);
+        sampleSink(t,"beforeWrite");
         int n=t.write(silence,bytes,mode);
+        sampleSink(t,"write");
         if(n<=0)return n;
+        lastWrite=SystemClock.elapsedRealtime();
         DeviceStress.validate(this,data,n);
         ByteBuffer copy=data.duplicate();copy.limit(copy.position()+n);crc.update(copy);
         int stride=t.getChannelCount()*(song.pcmBits==0?4:song.pcmBits/8);

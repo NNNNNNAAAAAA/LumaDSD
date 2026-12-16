@@ -5,6 +5,9 @@ import android.os.Build;
 import java.util.*;
 
 final class Route {
+    static boolean fixedPcm(Main m,int route){
+        return (route==0||route==1)&&m.prefs.getBoolean("tvPcm48",false);
+    }
     static boolean usb(AudioDeviceInfo d){
         return d.getType()==AudioDeviceInfo.TYPE_USB_DEVICE||d.getType()==AudioDeviceInfo.TYPE_USB_HEADSET;
     }
@@ -176,7 +179,8 @@ final class Route {
     static String[] modes={"系统自动","优先 HDMI 多声道","优先 USB DAC · PCM","USB 位完美模式 · PCM","USB DoP · 仅限兼容 DAC"};
     private static String content(Main m){
         String details=m.song==null?"尚未播放":m.song.details();
-        return details+"\n\n输出偏好    "+modes[m.route]+"\n实际功放输入请在接收端确认。切换偏好对下一次选曲生效。";
+        String pref=modes[m.route]+(fixedPcm(m,m.route)?" · 固定 48 kHz / 16 bit":"");
+        return details+"\n\n输出偏好    "+pref+"\n实际功放输入请在接收端确认。切换偏好对下一次选曲生效。";
     }
     static void menu(Main m){
         android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(m).setTitle("音频链路").setMessage(content(m))

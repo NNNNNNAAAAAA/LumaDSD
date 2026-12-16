@@ -1,6 +1,7 @@
 package net.lumadsd.tv;
 
 import android.media.*;
+import android.os.SystemClock;
 import java.nio.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -19,7 +20,8 @@ final class Engine implements Runnable {
     private volatile ReadAhead ahead;
     private long nextByte;
     private boolean prime,held,highRate;
-    private int prefill;
+    private int prefill,emptyWrites;
+    private long pausedAt;
     volatile boolean seeking,buffering=true;
     private long stalledSince,stallNanos;
     private int stalls;
@@ -34,6 +36,7 @@ final class Engine implements Runnable {
     private boolean boundary,shortFile;
     private volatile long base;
     private volatile long written;
+    private volatile long drainUntil;
     private int stride;
     int pcmBits;
     private AudioDeviceInfo preferred;
@@ -95,7 +98,14 @@ final class Engine implements Runnable {
         if(written!=0||base==0)hold();
         return item.seekTicks(ms);
     }
-    long head(){return track==null?0:Integer.toUnsignedLong(track.getPlaybackHeadPosition());}
+    long head(){
+        // AudioTrack.stop() resets the public playback head while queued frames
+        // finish playing. Keep the final fraction of a second monotonic for the UI.
+        long end=drainUntil;
+        if(end!=0)return base+written/stride-Math.max(0,end-System.nanoTime())*rate/1_000_000_000L;
+        AudioTrack t=track;
+        return t==null?0:Integer.toUnsignedLong(t.getPlaybackHeadPosition());
+    }
     long position(){
         try{return track==null||rate==0?offset:offset+Math.max(0,head()-base)*1000/rate;}
         catch(Exception ignored){return offset;}
@@ -108,6 +118,13 @@ final class Engine implements Runnable {
             return;
         }
         if(written!=0||base==0){
+            // A fast seek can flush while the mixer is still processing pause().
+            // Leave a mix cycle when needed. The seek itself usually covers it.
+            if(route<3&&pausedAt!=0){
+                long remaining=pausedAt+25-SystemClock.elapsedRealtime();
+                if(remaining>0)SystemClock.sleep(remaining);
+                pausedAt=0;
+            }
             track.flush();base=0;written=0;
             if(dop!=null)dop=new Dop(dop.channels);
             prepareOutput();
@@ -188,7 +205,10 @@ final class Engine implements Runnable {
         if(mask==0){error="不支持的声道布局 · "+ch;return 0;}
         boolean raw=route==4&&codec.startsWith("dsd");
         if(route==4&&!raw){error="DoP 需要未压缩 DSD，请切回 PCM";return 0;}
-        int desired=hz;
+        // Check after waitTurn(), including when this file was opened ahead of time.
+        // Compatibility mode never changes the source channel count or any USB mode.
+        boolean fixed=Route.fixedPcm(ui,route);
+        int desired=fixed?48000:hz;
         while(desired>192000)desired/=2;
         if(raw)desired=hz/2;
         preferred=Route.find(ui.audio,route);
@@ -200,7 +220,7 @@ final class Engine implements Runnable {
             for(int m:sink.getChannelMasks())if(m==Route.SIDE_51||m==mask){mask=m;break;}
         }
         Set<Integer> rates=new LinkedHashSet<>();rates.add(desired);
-        if(!strict){
+        if(!strict&&!fixed){
             if(sink!=null){
                 TreeSet<Integer> divisors=new TreeSet<>(Collections.reverseOrder());
                 for(int sr:sink.getSampleRates())if(sr>=32000&&sr<=desired&&desired%sr==0)divisors.add(sr);
@@ -214,6 +234,7 @@ final class Engine implements Runnable {
             choices=new int[]{AudioFormat.ENCODING_PCM_32BIT,AudioFormat.ENCODING_PCM_24BIT_PACKED,
                 AudioFormat.ENCODING_PCM_FLOAT,AudioFormat.ENCODING_PCM_16BIT};
         }
+        if(fixed)choices=new int[]{AudioFormat.ENCODING_PCM_16BIT};
         if(raw)choices=new int[]{AudioFormat.ENCODING_PCM_24BIT_PACKED};
         for(AudioFormat f:Route.formats(hdmi,mask,rates,choices)){
             int sr=f.getSampleRate(),encoding=f.getEncoding();
@@ -256,7 +277,8 @@ final class Engine implements Runnable {
                 return raw?Integer.MAX_VALUE:pcmBits==16?-rate:rate;
             }catch(Exception ex){release();}
         }
-        error=strict?"没有匹配的 USB 位完美通路，已停止":"系统无法创建 "+channels(ch)+" PCM 输出";return 0;
+        error=strict?"没有匹配的 USB 位完美通路，已停止":fixed?"无法创建 48 kHz PCM，请关闭固定输出":
+            "系统无法创建 "+channels(ch)+" PCM 输出";return 0;
     }
     boolean secureRoute(){
         AudioDeviceInfo d=track.getRoutedDevice();
@@ -311,12 +333,18 @@ final class Engine implements Runnable {
             (mixer?"\nUSB 混音器偏好已应用":"")+(route>=3?"\n位完美通路检查已开启":"");
     }
     private void hold(){
-        if(!held){track.pause();held=true;}
+        if(!held){track.pause();pausedAt=SystemClock.elapsedRealtime();held=true;}
     }
     // Prime the sink itself as well as the network reader. A just-flushed track
     // can start draining before the first full packet is written on some devices.
     private void prepareOutput(){
-        if(route<3)prefill=Math.min(rate/10,track.getBufferSizeInFrames()/2)*stride;
+        emptyWrites=0;
+        // After a flush, fill the stream buffer before restarting the mixer.
+        // A new track only needs a small initial block before its first play().
+        if(route<3){
+            int capacity=track.getBufferSizeInFrames();
+            prefill=(seeking?capacity:Math.min(rate/10,capacity/2))*stride;
+        }
     }
     private void resumeOutput(){
         if(held&&prefill==0&&!paused&&!cancelled&&request.get()<0){track.play();held=false;}
@@ -380,7 +408,11 @@ final class Engine implements Runnable {
                 data.limit(limit);
                 if(n<0){error="音频输出中断 "+n;return 0;}
                 if(prefill>0){
-                    prefill=n==0?0:Math.max(0,prefill-n);
+                    // A flush need not make all of the old buffer writable at once.
+                    // Retry short-lived backpressure before playing a tiny fragment.
+                    // Bound this wait for devices that free space only after play().
+                    prefill=Math.max(0,prefill-n);
+                    if(n==0&&++emptyWrites>=12)prefill=0;
                     resumeOutput();
                 }
                 if(n==0)Thread.sleep(5);
@@ -395,8 +427,28 @@ final class Engine implements Runnable {
     }
     private void drain(){
         try{
+            if(track==null||rate<=0||stride<=0)return;
+            long last=base+written/stride;
+            int capacity=track.getBufferSizeInFrames();
+            // Remain pausable until the final 200 ms. For MODE_STREAM, stop signals
+            // the mixer to play the queued tail without asking for more data at EOF.
             int waits=0;
-            while(track!=null&&ready()&&head()<base+written/stride&&waits++<250)Thread.sleep(10);
+            while(ready()&&!held){
+                long played=head(),left=Math.max(0,last-played);
+                // A short clip can end below the streaming start threshold. The
+                // mixer then needs the end signal before the head can advance.
+                boolean shortClip=played==0&&last<capacity;
+                if(!shortClip&&left>rate/5&&waits++<230){Thread.sleep(10);continue;}
+                long end=System.nanoTime()+Math.min(capacity,left)*1_000_000_000L/rate;
+                drainUntil=end;
+                track.stop();
+                // stop() is asynchronous. At the estimated end the mixer may still
+                // have a partial block queued, especially when it resamples. Leave
+                // a few mixer cycles before release. Reused tracks never enter here.
+                long releaseAt=end+TimeUnit.MILLISECONDS.toNanos(80);
+                while(!cancelled&&System.nanoTime()<releaseAt)Thread.sleep(5);
+                break;
+            }
         }catch(Exception ignored){}
     }
     private void releasePrior(boolean drain){
@@ -407,7 +459,7 @@ final class Engine implements Runnable {
     private void release(){
         AudioTrack t=track;track=null;
         if(t!=null){
-            try{t.pause();t.flush();}catch(RuntimeException ignored){}
+            if(drainUntil==0||cancelled)try{t.pause();t.flush();}catch(RuntimeException ignored){}
             t.release();
         }
         if(mixer){Route.clear(ui.audio,preferred);mixer=false;}

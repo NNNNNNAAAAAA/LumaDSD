@@ -79,6 +79,10 @@ def build(abi):
         engine = engine.replace(old, 'ui.silentWrite(track,data,mode)').replace('track.play();','ui.mutedStart(track);')
         engine = engine.replace('private volatile ReadAhead ahead;', 'volatile ReadAhead ahead;')
         engine = engine.replace('private volatile long written;', 'volatile long written;')
+        for method in ('pause', 'flush'):
+            call = f'track.{method}();'
+            engine = engine.replace(call, f'ui.sampleSink(track,"before{method.title()}");'+call+
+                                     f'ui.sampleSink(track,"{method}");')
         engine = engine.replace('new ReadAhead(src,', 'new ReadAhead(ui.source(src),')
         if 'track.write(' in engine or 'track.play(' in engine:
             raise RuntimeError('Unexpected AudioTrack call')

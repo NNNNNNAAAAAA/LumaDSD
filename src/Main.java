@@ -492,7 +492,8 @@ public class Main extends Activity {
         index=at;queueLib=origin;queueId=selected.id;playingFile=selected.file();playingDir=selected.dir();
         title.setText(selected.title);lyrics.reset();lyricSpace(true);
         status.setText("读取音轨…");source.setText("正在解析 "+selected.format());format.setText("");
-        bar.setProgress(0);bar.setSecondaryProgress(0);play.setText("暂停");sleeve.cover(null);
+        bar.setProgress(0);bar.setSecondaryProgress(0);clock.setText(time(resume)+" / --:--");
+        play.setText("暂停");sleeve.cover(null);
         repaint();if(!PHONE)getWindow().addFlags(128);syncPlayer();if(prior==null)player.execute(song);
     }
     void post(Engine job,Runnable action){runOnUiThread(()->{if(song==job&&!isDestroyed())action.run();});}
@@ -522,6 +523,7 @@ public class Main extends Activity {
     }
     void finished(String error,long retryAt,String report){
         cancelWarm();
+        long length=song.duration;
         resumeMs=retryAt;
         SharedPreferences.Editor save=prefs.edit().putLong("resume",retryAt);
         if(report!=null)save.putString("last",song.item.key()).putString("lastFailure",report)
@@ -534,6 +536,13 @@ public class Main extends Activity {
             if(index+1<queue.size()||repeat!=0){step(1);return;}
         }
         audio.abandonAudioFocusRequest(focus);getWindow().clearFlags(128);
+        // The UI timer is suspended while locked. Commit the last position here as
+        // there is no longer a playing Engine for the next onResume() to query.
+        long end=error==null?length:retryAt;
+        if(length>0){
+            clock.setText(time(end)+" / "+time(length));
+            bar.setProgress((int)Math.min(bar.getMax(),end*bar.getMax()/length));
+        }else clock.setText(time(end)+" / --:--");
         status.setText(error==null?"播放结束":"播放失败  ·  "+time(retryAt));
         play.setText(error==null?"播放":"重试");syncPlayer();
         if(error!=null){

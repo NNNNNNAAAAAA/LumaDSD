@@ -23,6 +23,7 @@ final class SettingsPage extends MenuPage {
         link(playback,"输出方式",()->Route.modes[m.route],()->Route.choose(m));
         link(playback,"音频链路",()->m.song==null?"未播放":"查看详情",()->Route.menu(m));
         link(playback,"输出设备能力",()->"HDMI / USB",()->Route.capabilities(m));
+        if(!Main.PHONE)toggle(playback,"固定 48 kHz PCM","tvPcm48",false,this::fixedPcm);
         link(playback,"SMB 预读",()->BUFFER[m.prefs.getInt("prefetch",1)],()->
             choose("预读目标 · DSD 时长减半",BUFFER,m.prefs.getInt("prefetch",1),i->{
                 m.prefs.edit().putInt("prefetch",i).apply();
@@ -69,6 +70,18 @@ final class SettingsPage extends MenuPage {
         new AlertDialog.Builder(m).setTitle(label).setSingleChoiceItems(values,selected,(d,i)->{
             apply.accept(i);d.dismiss();
         }).setNegativeButton("取消",null).show();
+    }
+    private void fixedPcm(){
+        if(m.prefs.getBoolean("tvPcm48",false)){
+            m.prefs.edit().putBoolean("tvPcm48",false).apply();
+            m.message("下次打开音频文件时自动匹配采样率");return;
+        }
+        new AlertDialog.Builder(m).setTitle("固定 48 kHz PCM")
+            .setMessage("如果功放切换采样率后偶尔无声，可试用此选项。\n\n系统自动和优先 HDMI 将使用 48 kHz / 16 bit PCM，保留原声道数。高采样率音源会重采样。USB 输出模式不受影响。\n\n下次打开音频文件时生效。")
+            .setNegativeButton("取消",null).setPositiveButton("开启",(d,i)->{
+                m.prefs.edit().putBoolean("tvPcm48",true).apply();
+                m.message(m.route>=2?"已保存，USB 输出模式不受影响":"下次打开音频文件时生效");
+            }).show();
     }
     private void failure(){
         String report=m.prefs.getString("lastFailure",null);

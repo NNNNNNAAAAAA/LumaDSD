@@ -38,6 +38,10 @@ adb -s $device shell am instrument -w -r -e mode localdsf $runner
 
 `-e hdmi 1` 选择优先 HDMI。默认使用系统自动路由。模拟器的声道标记、应用输出和 Android 输出线程分别描述不同环节。接收端还可能继续处理音频。
 
+定位压力测试支持自定义次数。例如在 `stress` 后加 `-e seeks 300 -e switches 0 -e trace 1`，只做 300 次定位，记录出现欠载时前后的暂停、清空、写入或恢复动作。加跟踪会增加少量开销，完成诊断后请用默认参数再测一轮。
+
+给 `localdsf`、`dsf`、`dff` 或 `flac` 加 `-e pcm48 1` 可检查电视兼容输出。测试核对应用音轨的采样率、位深与声道数，六声道仍应为 `markers=123456`。去掉参数后自动恢复到默认测试配置。
+
 ## 电视遥控器
 
 先构建 `tv64` 开发包，再在 Android 15 模拟器上运行独立测试。它使用应用内虚拟显示和 6,400 首虚构曲目，不需要网络、菜单键或音频设备。它检查左右分区、顶部菜单、分类、搜索、专辑、歌词、队列，以及首尾与中间位置的选中行和滚动偏移。测试直接调用返回处理方法，另需在前台用实际遥控器或 ADB 验证系统按键分发。
@@ -54,7 +58,7 @@ adb -s $device uninstall net.lumadsd.keys
 保留待测正式包和前几版的三个 APK，先构建当前版本的 `tv64` 及调试依赖。使用没有安装过 `net.lumadsd.upcheck` 的 Android 15 模拟器。以下命令会检查正式包签名，用单独的测试包按顺序加载每版原始 DEX，核对合成的多库、加密标记、目录位置、队列、收藏、歌单、CUE 断点、歌词偏好和更新文件选择，最后卸载测试包。
 
 ```powershell
-python qa/check_upgrade.py --device $device --previous 0.7.2 0.9.1
+python qa/check_upgrade.py --device $device --previous 0.7.2 0.9.1 0.9.2
 ```
 
 旧版本号按从小到大排列，只填现有旧包。测试与播放器数据隔离，不运行原生解码器。正式包的系统覆盖安装需要单独验证。
@@ -72,6 +76,8 @@ try {
     foreach ($case in 'dsf','dff','flac','continuous','cue','tak','stall','timeout','stressnet') {
         adb -s $device shell am instrument -w -r -e mode $case $runner
     }
+    # 可选，仅限 Android 15 模拟器
+    python qa/check_tail.py --device $device
 } finally {
     adb -s $device reverse --remove tcp:14458
 }
@@ -79,6 +85,7 @@ try {
 
 - DSF 与 DFF 含相同的六路信号，各声道分别为 100 至 600 Hz。检查 `markers=123456`、时长和帧数。音量和数据替换只在校验输出阶段生效。
 - `stressnet` 通过共享读取两首位置标记 WAV，重复本地 `stress` 的定位、暂停和切歌检查。
+- `check_tail.py` 从曲尾前几秒或几十毫秒处开始播放，比较测试包提交的总帧数和 Android 15 模拟器 AudioFlinger 释放音轨时的服务端读帧数。检查未读、欠载和丢弃帧是否为零。此项检查依赖该系统日志的字段顺序，无法验证功放实际收到的数据。
 - 连续播放测试需要在生成数据时使用 `python qa/fixtures.py --endurance`，额外生成约 1.29 GB、122 分钟的单首静音 WAV。`--check --endurance` 可检查已有文件。转发端口后执行 `adb -s $device shell am instrument -w -r -e mode endurance $runner`。首次运行可用 `-e stop 20` 做短检查。只有完整播放才会核对全程帧数和最终进度。长测发现其他活动音轨时会退出。
 - 在同一台设备、相同 PCM 输出格式下比较 `continuous` 和 `flac`。前者按三个相邻 CUE 分轨播放，后者播放原整轨。两者完整解码的帧数和 PCM 校验值应相同。`cue` 单独播放第二轨，支持 `-e resume 17200` 测试断点。
 - `stall` 在预读第三块时延迟 11 秒，验证缓存耗尽后主动暂停再恢复。`timeout` 在相同位置重复注入超时，检查故障提示、断点和隐私。两者只影响测试进程。

@@ -314,6 +314,31 @@ public class TvKeys extends Instrumentation {
         try{PluginService.run(c,"for (;;) {}",init,x->null);throw new AssertionError("timeout");}
         catch(IOException expected){}
         check(PluginService.run(c,mf,init,x->null).has("kind"),"interpreter recovery");
+        String charts="module.exports={platform:'Charts',getTopLists(){return [{title:'A',data:[{id:'p',title:'List'}]}]},"+
+            "async getTopListDetail(list){let r=await fetch('https://example.org/');if(!r.ok||list.id!=='p')throw Error();"+
+            "return {musicList:Array.from({length:(await r.json()).total},(_,id)=>({title:'Entry',id}))}}}";
+        JSONObject meta=PluginService.run(c,charts,init,x->null);
+        check(meta.getBoolean("lists")&&!meta.getBoolean("search"),"lists-only plugin");
+        JSONObject chart=PluginService.run(c,charts,new JSONObject().put("op","lists"),x->null).getJSONArray("lists").getJSONObject(0);
+        JSONObject args=new JSONObject().put("op","detail").put("item",chart).put("page",1);
+        int next=0,count=0;
+        do{
+            JSONObject reply=PluginService.run(c,charts,args.put("offset",next),x->"{\"total\":201}");
+            JSONArray rows=reply.getJSONArray("tracks");
+            check(rows.length()>0&&rows.length()<=100&&count<201,"bounded page");
+            for(int i=0;i<rows.length();i++)check(rows.getJSONObject(i).getInt("id")==count++,"sequence");
+            next=reply.getInt("offset");
+        }while(next>0);
+        check(count==201,"long playlist");
+        String shared="module.exports={platform:'Links',importPlaylist(url){return [{title:'Item',url}]}}";
+        JSONObject share=new JSONObject().put("op","playlist").put("query","https://example.org/one");
+        check(PluginService.run(c,shared,share,x->null).getJSONArray("tracks").length()==1,"shared playlist");
+        JSONObject badQuality=resolve.put("quality","flac24bit");
+        check("quality".equals(PluginService.run(c,lx,badQuality,x->null).getString("error")),"LX unavailable format");
+        check(!WebAudio.unsupported("https://example.org/live.m3u8?channel=1").isEmpty(),"HLS notice");
+        check(WebAudio.status(404).contains("失效")&&WebAudio.status(403).contains("授权"),"different HTTP failures");
+        check(WebAudio.failure(new java.net.SocketTimeoutException(),true).contains("超时"),"stream timeout");
+        check(!WebAudio.failure(new IOException("sensitive"),false).contains("sensitive"),"redacted diagnostic");
         log("Sources OK");
     }
     @Override public void onStart(){

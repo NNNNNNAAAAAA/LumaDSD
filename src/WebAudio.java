@@ -10,6 +10,26 @@ import java.nio.charset.StandardCharsets;
 
 /** Public HTTPS only. DNS is checked on the actual connection, including each redirect. */
 final class WebAudio implements ReadAhead.Source {
+    static final class Problem extends IOException{
+        Problem(String description){super(description);}
+    }
+    // Keep exception text, URLs, query strings and credentials out of diagnostics.
+    static String failure(Exception e,boolean reading){
+        if(e instanceof Problem||e instanceof ReadAhead.Permanent)return e.getMessage();
+        if(e instanceof SocketTimeoutException)return reading?"在线音频读取超时，请重试":"连接在线音源超时，请稍后重试";
+        if(e instanceof UnknownHostException)return "域名无法解析或不在允许范围";
+        if(e instanceof javax.net.ssl.SSLException)return "HTTPS 连接失败，请检查服务器证书";
+        return reading?"在线音频读取中断":"在线音源不可用，请检查音质、域名授权和网络";
+    }
+    static String status(int code){
+        switch(code){
+            case 401:case 403:return "服务器拒绝访问 ("+code+")，请检查授权";
+            case 404:case 410:return "音频地址已失效或不存在 ("+code+")";
+            case 429:return "请求过于频繁 (429)，请稍后再试";
+            case 416:return "服务器不支持此定位，请从头播放";
+            default:return "音频服务响应异常 ("+code+")";
+        }
+    }
     interface Access { void allow(String host)throws IOException; }
     interface Provider { WebAudio open(String path)throws Exception; }
     static boolean external(InetAddress addr){
@@ -72,9 +92,17 @@ final class WebAudio implements ReadAhead.Source {
     private volatile Call pending;
     private volatile boolean cancelled;
     long size=-1;
+    static String unsupported(String link){
+        HttpUrl u;
+        try{u=url(link);}catch(IOException e){return link.regionMatches(true,0,"http://",0,7)?"不支持 HTTP":"非公网 HTTPS 直链";}
+        return u.encodedPath().toLowerCase(Locale.ROOT).endsWith(".m3u8")?"暂不支持 HLS":"";
+    }
     WebAudio(String address,Access allow)throws IOException{
         fixed=null;http=client;
-        target=url(address);access=allow;connect(0,true);
+        String reason=unsupported(address);
+        if(!reason.isEmpty())throw new Problem(reason+"，请换用 HTTPS 音频直链");
+        target=url(address);
+        access=allow;connect(0,true);
     }
     WebAudio(OkHttpClient http,Request req,Access allow)throws IOException{
         this.http=http;fixed=req;target=req.url();access=allow;
@@ -98,6 +126,10 @@ final class WebAudio implements ReadAhead.Source {
                     HttpUrl next=target.resolve(r.header("Location",""));
                     if(next==null)throw new IOException();
                     target=url(next.toString());continue;
+                }
+                if(!r.isSuccessful()){
+                    if(r.code()>=400&&r.code()<500)throw new ReadAhead.Permanent(status(r.code()),r.code()==416);
+                    throw new Problem(status(r.code()));
                 }
                 if(r.body()==null)throw new IOException();
                 long length=r.body().contentLength();

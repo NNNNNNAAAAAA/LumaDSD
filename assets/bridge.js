@@ -15,8 +15,12 @@
         if (reply == null) throw Error('Request denied')
         let parsed = reply
         try { parsed = JSON.parse(reply) } catch (_) {}
-        return { status: 200, statusCode: 200, data: parsed, body: parsed, headers: {} }
+        return { status: 200, statusCode: 200, data: parsed, body: parsed, headers: {},
+            ok: true, text: async () => reply, json: async () => JSON.parse(reply) }
     }
+    // The host still validates every URL and prompts per domain. Never expose Android settings.
+    globalThis.fetch = async (url, opts) => sendHttp({...opts, url})
+    globalThis.env = { getUserVariables: () => ({}) }
     const axios = async (arg, opts) => sendHttp(typeof arg === 'string' ? {...opts,url:arg} : arg)
     axios.get = (url, opts) => axios(url, opts)
     axios.post = (url, data, opts) => axios(url, {...opts, method:'POST',data})
@@ -59,20 +63,56 @@
         if (input.op === 'init') return JSON.stringify({kind:'LX',sources})
         const {source,musicInfo} = input.item
         const quality = sources[source]
+        if (!Array.isArray(quality)) throw Error('Unsupported platform')
+        if (input.quality && !quality.includes(input.quality)) return JSON.stringify({error:'quality'})
         const type = input.quality || ['flac24bit','flac','320k','128k'].find(q => quality.includes(q)) || null
         const url = await handler({source, action:'musicUrl', info:{type,musicInfo}})
         return JSON.stringify({url})
     }
-    if (typeof plugin?.search !== 'function') throw Error('Missing search')
-    if (input.op === 'init') return JSON.stringify({kind:'MusicFree',name:plugin.platform})
-    if (input.op === 'search') {
-        const result = await plugin.search(input.query,input.page,'music')
-        const rows = Array.isArray(result) ? result : result.data
-        return JSON.stringify({tracks:rows.slice(0,100),more:result.isEnd===false && rows.length>0})
+    const search = typeof plugin?.search === 'function'
+    const lists = typeof plugin?.getTopLists === 'function' && typeof plugin?.getTopListDetail === 'function'
+    const playlist = typeof plugin?.importPlaylist === 'function'
+    if (!search && !lists && !playlist) throw Error('Unsupported interface')
+    if (input.op === 'init') return JSON.stringify({kind:'MusicFree',name:plugin.platform,search,lists,playlist})
+    if (input.op === 'lists') {
+        const groups = await plugin.getTopLists()
+        const entries = []
+        for (const group of groups) {
+            for (const item of (Array.isArray(group.data) ? group.data : [group])) {
+                if (item?.title) entries.push({title:item.title,group:group === item ? '' : group.title,item})
+                if (entries.length >= 500) return JSON.stringify({lists:entries})
+            }
+        }
+        return JSON.stringify({lists:entries})
+    }
+    if (['search','detail','playlist'].includes(input.op)) {
+        const result = input.op === 'search' ? await plugin.search(input.query,input.page,'music')
+            : input.op === 'detail' ? await plugin.getTopListDetail(input.item.item,input.page)
+            : await plugin.importPlaylist(input.query)
+        const rows = Array.isArray(result) ? result : result.musicList || result.data
+        if (!Array.isArray(rows)) throw Error('Missing tracks')
+        // Some providers return hundreds of items at once. Stay below the IPC limit
+        // without skipping the rest of the same provider page.
+        const start = input.offset || 0
+        let chars = 0, end = start
+        while (end < rows.length && end - start < 100) {
+            const n = JSON.stringify(rows[end] ?? null).length
+            if (chars+n > 80000 && end>start) break
+            chars += n
+            end++
+        }
+        const offset = end < rows.length ? end : 0
+        return JSON.stringify({tracks:rows.slice(start,end),offset,
+            more:!!offset || (input.op !== 'playlist' && result.isEnd === false && rows.length>0)})
     }
     const item = input.item
-    const q = input.quality || ['super','high','standard','low'].find(k => item.qualities?.[k]) || 'standard'
-    let r = plugin.getMediaSource ? await plugin.getMediaSource(item, q) : item.qualities?.[q] || item
-    if (r?.headers && Object.keys(r.headers).length) throw Error('Custom headers unavailable')
-    return JSON.stringify({url:typeof r === 'string' ? r : r?.url || item.url})
+    const order = ['super','high','standard','low']
+    const supported = order.filter(k => item.qualities?.[k])
+    if (input.quality && supported.length && !supported.includes(input.quality)) return JSON.stringify({error:'quality'})
+    const q = input.quality || supported[0] || 'standard'
+    const resolve = typeof plugin.getMediaSource === 'function'
+    const r = resolve ? await plugin.getMediaSource(item, q) : item.qualities?.[q] || item
+    if (r?.headers && Object.keys(r.headers).length) return JSON.stringify({error:'headers'})
+    const url = typeof r === 'string' ? r : r?.url || (!resolve && item.url)
+    return JSON.stringify(url ? {url} : {error:'unavailable'})
 })

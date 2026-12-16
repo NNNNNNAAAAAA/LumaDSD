@@ -163,7 +163,7 @@ final class Engine implements Runnable {
         }catch(ReadAhead.Permanent e){
             restart=e.reset;error=e.getMessage();return -1;
         }catch(Exception e){
-            error=library.online!=null?"在线音频读取中断":library.local()?"本地读取失败，请检查文件或目录授权":
+            error=library.online!=null?WebAudio.failure(e,true):library.local()?"本地读取失败，请检查文件或目录授权":
                 SmbIssue.of(e).message(false,ahead!=null&&ahead.retryCount()>0);
             return -1;
         }
@@ -483,7 +483,7 @@ final class Engine implements Runnable {
             if(error==null&&written==0)error="没有可解码的音频";
         }catch(LinkageError e){error="无法加载解码器，请核对安装包";}
         catch(Exception e){
-            error=library.online!=null?"在线音源不可用，请检查音质、域名授权和网络":library.local()?"无法打开音轨，请检查文件与目录授权":SmbIssue.of(e).message(true,false);
+            error=library.online!=null?WebAudio.failure(e,false):library.local()?"无法打开音轨，请检查文件与目录授权":SmbIssue.of(e).message(true,false);
         }
         finally{
             // The producer closes the handle after any in-flight read. Never block the UI on SMB.

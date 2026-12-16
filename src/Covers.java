@@ -84,7 +84,7 @@ final class Covers {
         if(m.prefs.getBoolean("covers",false)){
             m.prefs.edit().putBoolean("covers",false).apply();m.message("已关闭封面联网匹配");return;
         }
-        new AlertDialog.Builder(m).setTitle("允许在线查找专辑封面？")
+        new LumaDialog(m).setTitle("允许在线查找专辑封面？")
             .setMessage("缺少本地封面时，向 MusicBrainz 查询专辑和歌手，再从 Cover Art Archive 下载封面。服务会看到网络地址。")
             .setNegativeButton("取消",null).setPositiveButton("允许",(d,i)->{
                 m.prefs.edit().putBoolean("covers",true).apply();

@@ -50,6 +50,11 @@ final class SettingsPage extends MenuPage {
         LinearLayout library=group(left,"音乐库");
         link(library,"启动时自动扫描",this::autoSummary,this::autoScan);
         toggle(library,"在线匹配专辑封面","covers",false,()->Covers.toggle(m));
+        toggle(library,"音源免询问访问公网","publicSourceAccess",false,()->{
+            boolean value=!m.online.allowAll();
+            m.prefs.edit().putBoolean("publicSourceAccess",value).apply();
+            m.message(value?"所有音源均可访问公网 HTTPS，可能发送搜索词和选曲信息":"已恢复逐个域名询问，保留单独授权");
+        });
 
         LinearLayout app=group(right,"软件更新");
         toggle(app,"自动检查更新","autoCheck",true,()->{
@@ -68,7 +73,7 @@ final class SettingsPage extends MenuPage {
     }
     private int script(){return Math.max(0,Math.min(2,m.prefs.getInt("script",0)));}
     private void choose(String label,String[] values,int selected,java.util.function.IntConsumer apply){
-        new AlertDialog.Builder(m).setTitle(label).setSingleChoiceItems(values,selected,(d,i)->{
+        new LumaDialog(m).setTitle(label).setSingleChoiceItems(values,selected,(d,i)->{
             apply.accept(i);d.dismiss();
         }).setNegativeButton("取消",null).show();
     }
@@ -77,7 +82,7 @@ final class SettingsPage extends MenuPage {
             m.prefs.edit().putBoolean("tvPcm48",false).apply();
             m.message("下次打开音频文件时自动匹配采样率");return;
         }
-        new AlertDialog.Builder(m).setTitle("固定 48 kHz PCM")
+        new LumaDialog(m).setTitle("固定 48 kHz PCM")
             .setMessage("如果功放切换采样率后偶尔无声，可试用此选项。\n\n系统自动和优先 HDMI 将使用 48 kHz / 16 bit PCM，保留原声道数。高采样率音源会重采样。USB 输出模式不受影响。\n\n下次打开音频文件时生效。")
             .setNegativeButton("取消",null).setPositiveButton("开启",(d,i)->{
                 m.prefs.edit().putBoolean("tvPcm48",true).apply();
@@ -88,7 +93,7 @@ final class SettingsPage extends MenuPage {
         String report=m.prefs.getString("lastFailure",null);
         if(report==null){m.message("暂无播放故障记录");return;}
         String when=java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(m.prefs.getLong("failureTime",0)));
-        new AlertDialog.Builder(m).setTitle("最近播放故障")
+        new LumaDialog(m).setTitle("最近播放故障")
             .setMessage(when+"\n\n"+report+"\n\n仅在本机保留最近一次，不记录曲名、路径和账号。")
             .setNeutralButton("清除记录",(d,i)->m.prefs.edit().remove("lastFailure").remove("failureTime").apply())
             .setPositiveButton("完成",null).show();
@@ -116,7 +121,7 @@ final class SettingsPage extends MenuPage {
             names[i]=e.shortcut()?m.catalog.owner(e).name+" / "+e.name:e.name;
             checked[i]=m.prefs.getBoolean("scan."+e.id,false);
         }
-        new AlertDialog.Builder(m).setTitle("启动时自动扫描的目录")
+        new LumaDialog(m).setTitle("启动时自动扫描的目录")
             .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
             .setNegativeButton("取消",null).setPositiveButton("保存",(d,i)->{
                 SharedPreferences.Editor edit=m.prefs.edit();

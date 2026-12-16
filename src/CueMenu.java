@@ -42,14 +42,14 @@ final class CueMenu {
     void show(CueText text,ArrayList<Song> songs,String choice,boolean preview){
         String tag=(choice.isEmpty()?"自动 · ":"")+text.encoding+(text.repaired?" · 已修复":"");
         if(songs.isEmpty()){
-            new AlertDialog.Builder(ui).setTitle(tag).setMessage("没有找到可播放的分轨。请检查同目录的音频文件名、INDEX 01 和编码。")
+            new LumaDialog(ui).setTitle(tag).setMessage("没有找到可播放的分轨。请检查同目录的音频文件名、INDEX 01 和编码。")
                 .setNegativeButton("返回",null).setPositiveButton("切换编码",(d,i)->choose()).show();return;
         }
         if(preview){
             StringBuilder sample=new StringBuilder();
             if(!songs.get(0).album.isEmpty())sample.append(songs.get(0).album).append("\n\n");
             for(int i=0;i<Math.min(4,songs.size());i++)sample.append(songs.get(i).label()).append('\n');
-            new AlertDialog.Builder(ui).setTitle(tag).setMessage(sample.toString())
+            new LumaDialog(ui).setTitle(tag).setMessage(sample.toString())
                 .setNegativeButton("取消",null).setNeutralButton("换一种",(d,i)->choose())
                 .setPositiveButton("应用并记住",(d,i)->{
                     if(!valid())return;
@@ -60,7 +60,7 @@ final class CueMenu {
             return;
         }
         String[] names=songs.stream().map(Song::label).toArray(String[]::new);
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle(Song.stem(name)+"  ·  "+songs.size()+" 首\n"+tag)
+        AlertDialog dlg=new LumaDialog(ui).setTitle(Song.stem(name)+"  ·  "+songs.size()+" 首\n"+tag)
             .setItems(names,(d,i)->ui.play(songs,i)).setNegativeButton("返回",null)
             .setNeutralButton("切换编码",(d,i)->choose())
             .setPositiveButton("随机播放",(d,i)->{Collections.shuffle(songs);ui.play(songs,0);}).create();

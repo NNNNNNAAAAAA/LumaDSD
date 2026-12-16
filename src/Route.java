@@ -141,7 +141,7 @@ final class Route {
         }catch(RuntimeException e){text.append("\n无法读取部分输出参数。\n");}
         if(text.length()==0)text.append("未检测到 HDMI 或 USB 音频输出。可在播放时查看当前设备。\n");
         text.append("\n以上为 Android 报告的能力。系统可能混音或重采样，最终输入格式请在功放或 DAC 上确认。");
-        new android.app.AlertDialog.Builder(m).setTitle("输出设备能力").setMessage(text.toString().trim())
+        new LumaDialog(m).setTitle("输出设备能力").setMessage(text.toString().trim())
             .setPositiveButton("完成",null).show();
     }
     static boolean request(AudioManager m,AudioDeviceInfo d,AudioFormat f,boolean strict){
@@ -183,7 +183,7 @@ final class Route {
         return details+"\n\n输出偏好    "+pref+"\n实际功放输入请在接收端确认。切换偏好对下一次选曲生效。";
     }
     static void menu(Main m){
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(m).setTitle("音频链路").setMessage(content(m))
+        android.app.AlertDialog dialog=new LumaDialog(m).setTitle("音频链路").setMessage(content(m))
             .setPositiveButton("完成",null).setNeutralButton("选择输出",(d,i)->choose(m))
             .setNegativeButton("设备能力",(d,i)->capabilities(m)).show();
         Runnable refresh=new Runnable(){
@@ -197,12 +197,12 @@ final class Route {
         m.timer.postDelayed(refresh,750);
     }
     static void choose(Main m){
-        new android.app.AlertDialog.Builder(m).setTitle("输出方式").setSingleChoiceItems(modes,m.route,(dlg,i)->{
+        new LumaDialog(m).setTitle("输出方式").setSingleChoiceItems(modes,m.route,(dlg,i)->{
             dlg.dismiss();
             if(i>=3&&(Build.VERSION.SDK_INT<34||find(m.audio,i)==null)){
                 m.message("需要 Android 14 以上和已连接的兼容 USB DAC");return;
             }
-            if(i>=3)new android.app.AlertDialog.Builder(m).setTitle("确认 USB 设备")
+            if(i>=3)new LumaDialog(m).setTitle("确认 USB 设备")
                 .setMessage("请先调低 DAC 硬件音量。此模式可能绕过系统音量。"+(i==4?"仅连接支持 DoP 的 DAC，错误解码会产生噪声。限未压缩 DSF / DFF。":"")+
                 "系统未提供匹配的位完美通路时停止播放，不回退到扬声器。此选择仅本次运行有效。")
                 .setNegativeButton("取消",null).setPositiveButton("已确认",(d,n)->m.route=i).show();

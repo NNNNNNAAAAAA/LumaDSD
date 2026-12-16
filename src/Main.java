@@ -278,6 +278,7 @@ public class Main extends Activity {
     void message(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
     EditText input(LinearLayout box,String hint,String value,boolean secret){
         EditText t=new EditText(this);t.setSingleLine();t.setHint(hint);t.setText(value);t.setTextSize(0,px(16));
+        t.setTextColor(PAPER);t.setHintTextColor(MUTED);t.setBackgroundTintList(ColorStateList.valueOf(MINT));
         t.setInputType(InputType.TYPE_CLASS_TEXT|(secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
         add(box,t,-1,46,0);return t;
     }
@@ -290,7 +291,7 @@ public class Main extends Activity {
     void connect(){libraries.open();}
     void openLocal(){
         if(!PHONE){
-            new AlertDialog.Builder(this).setTitle("本地音乐")
+            new LumaDialog(this).setTitle("本地音乐")
                 .setItems(new String[]{"选择设备文件夹","应用 Music 目录"},(d,i)->{
                     if(i==0)pickFolder();else addLocal("local","本地音乐");
                 }).show();
@@ -415,6 +416,7 @@ public class Main extends Activity {
         if((PHONE?playerPanel:lyrics.panel).getVisibility()==View.VISIBLE){expand(false);return;}
         if(shelf.browsing()){shelf.page.back();return;}
         if(sources.home!=null&&sources.home.back())return;
+        if(sources.up())return;
         if(sources.online()){sources.files();if(tv!=null)sources.focusTab();return;}
         if(!atRoot()&&lib!=null){up();return;}
         if(SystemClock.elapsedRealtime()-lastBack<2200){finish();return;}

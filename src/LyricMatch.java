@@ -49,6 +49,16 @@ final class LyricMatch {
         Lrc parsed=Lrc.parse(text);
         return parsed.timed&&parsed.lines.size()>1;
     }
+    static boolean usable(String text,long duration){
+        Lrc parsed=Lrc.parse(text);
+        if(parsed.lines.isEmpty())return false;
+        if(parsed.lines.size()<=4&&(text.contains("纯音乐，请欣赏")||text.contains("纯音乐，请您欣赏")||
+                text.contains("暂无歌词")||text.contains("暂时没有歌词")))return false;
+        if(!parsed.timed||duration<=0)return true;
+        // Ignore trailing credits, but reject a timeline whose main body runs past the track.
+        int index=parsed.lines.size()-1-parsed.lines.size()/10;
+        return parsed.lines.get(index).at-parsed.offset<=duration+5000;
+    }
     static String identity(String name,String credits,int seconds,String text){
         return normalize(name).toLowerCase(Locale.ROOT)+"\n"+normalize(credits).toLowerCase(Locale.ROOT)+
             "\n"+seconds+"\n"+text.replace("\r\n","\n").trim();

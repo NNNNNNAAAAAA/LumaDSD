@@ -82,12 +82,12 @@ final class Shelf {
     }
     void select(String title,String[] names,IntConsumer action){
         if(names.length==0){m.message("这里还没有内容");return;}
-        new AlertDialog.Builder(m).setTitle(title).setItems(names,(d,i)->action.accept(i)).setNegativeButton("返回",null).show();
+        new LumaDialog(m).setTitle(title).setItems(names,(d,i)->action.accept(i)).setNegativeButton("返回",null).show();
     }
     void input(String title,String hint,Consumer<String> action){
         LinearLayout l=m.line(true);l.setPadding(m.px(18),0,m.px(18),0);
         EditText t=m.input(l,hint,"",false);
-        new AlertDialog.Builder(m).setTitle(title).setView(l).setNegativeButton("取消",null)
+        new LumaDialog(m).setTitle(title).setView(l).setNegativeButton("取消",null)
             .setPositiveButton("确定",(d,i)->{String v=t.getText().toString().trim();if(!v.isEmpty())action.accept(v);}).show();
     }
     final Thumbnails thumbs;
@@ -182,7 +182,7 @@ final class Shelf {
         text.append(!verified?"无法读取文件，仅显示索引内容。":
             !data.repaired()?"未发现可自动修复的乱码。":
             "当前显示"+(data.original()?"原文":"修复结果")+"。仅影响本机这首歌，不修改音乐文件。");
-        AlertDialog.Builder d=new AlertDialog.Builder(m).setTitle("MP3 标签").setMessage(text)
+        AlertDialog.Builder d=new LumaDialog(m).setTitle("MP3 标签").setMessage(text)
             .setNegativeButton("关闭",null);
         if(verified&&data.repaired())d.setPositiveButton(data.original()?"使用修复结果":"显示原文",
             (dlg,i)->applyTags(selected,data,!data.original()));
@@ -216,7 +216,7 @@ final class Shelf {
     }
     void scanMenu(){
         if(!scanning.isEmpty()){
-            new AlertDialog.Builder(m).setTitle(scanning).setPositiveButton("继续扫描",null)
+            new LumaDialog(m).setTitle(scanning).setPositiveButton("继续扫描",null)
                 .setNegativeButton("停止",(d,i)->stop=true).show();return;
         }
         ArrayList<Entry> groups=new ArrayList<>();
@@ -229,7 +229,7 @@ final class Shelf {
             if(roots.stream().anyMatch(e->!e.local()&&!e.address.contains("/"))){
                 m.message("请进入共享文件夹，先将音乐目录添加到库中");return;
             }
-            new AlertDialog.Builder(m).setTitle(g.name).setMessage("递归读取 "+roots.size()+" 个目录的音乐标签和 CUE。只在本机建立索引，大型音乐库可能耗时较长。")
+            new LumaDialog(m).setTitle(g.name).setMessage("递归读取 "+roots.size()+" 个目录的音乐标签和 CUE。只在本机建立索引，大型音乐库可能耗时较长。")
                 .setNegativeButton("取消",null).setPositiveButton("开始扫描",(d,n)->scan(roots,true)).show();
         });
     }
@@ -295,7 +295,7 @@ final class Shelf {
     }
     void offline(){
         if(!saving.isEmpty()){
-            new AlertDialog.Builder(m).setTitle("正在下载").setMessage(saving)
+            new LumaDialog(m).setTitle("正在下载").setMessage(saving)
                 .setPositiveButton("查看已下载",(d,i)->copies()).setNegativeButton("取消下载",(d,i)->stopCopy=true).show();
         }else copies();
     }
@@ -305,7 +305,7 @@ final class Shelf {
         Library l=source(s.id);
         if(l==null){m.message("原音乐库不可用");return;}
         if(s.cue){
-            new AlertDialog.Builder(m).setTitle("下载整轨文件？").setMessage("保留原始音质，离线条目按此分轨播放。")
+            new LumaDialog(m).setTitle("下载整轨文件？").setMessage("保留原始音质，离线条目按此分轨播放。")
                 .setNegativeButton("取消",null).setPositiveButton("下载",(d,i)->copy(l,s)).show();
         }else copy(l,s);
     }
@@ -368,7 +368,7 @@ final class Shelf {
         return false;
     }
     void removeCopy(Song s){
-        new AlertDialog.Builder(m).setTitle("仅删除本机下载副本？").setNegativeButton("取消",null)
+        new LumaDialog(m).setTitle("仅删除本机下载副本？").setNegativeButton("取消",null)
             .setPositiveButton("删除",(d,i)->{
                 if(m.queue.stream().anyMatch(t->t.key().equals(s.key())))m.clearQueue();
                 if(!s.path.matches("[a-f0-9-]{36}/audio\\.[a-z0-9]+"))return;

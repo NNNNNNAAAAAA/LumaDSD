@@ -43,7 +43,9 @@ final class Online {
             try{job.run();}
             catch(Exception|StackOverflowError e){post(()->{
                 if(page==null)m.message(error);
-                else page.show(new String[]{error+" · 点此重试"},n->browse(page.id,page));
+                else page.show(new String[]{error+" · 点此重试"},n->{
+                    page.loading();run(error,page,job);
+                });
             });}
         });
     }
@@ -63,6 +65,15 @@ final class Online {
         }
     }
     boolean enabled(String id){return prefs.contains(id)&&!prefs.getBoolean("off."+id,false);}
+    LyricSources.Target lyricTarget(Song song){
+        if(!is(song.id)||!isLx(song.id))return null;
+        try{
+            JSONObject row=read(song.id,song.path);
+            if(!song.path.equals(SourceFormat.path(row)))return null;
+            return LyricSources.Target.from(row);
+        }catch(Exception ignored){return null;}
+    }
+    boolean allowAll(){return m.prefs.getBoolean("publicSourceAccess",false);}
     private class Grant implements WebAudio.Access{
         final String id,revision,name;
         final Set<String> added=new HashSet<>();
@@ -83,15 +94,22 @@ final class Online {
         }
         public synchronized void allow(String host)throws IOException{
             check();
+            if(allowAll())return;
             if(added.contains(host)||(id!=null&&prefs.getStringSet("hosts."+id,Collections.emptySet()).contains(host)))return;
             if(denied.contains(host)||added.size()+denied.size()>=4)throw new IOException();
             CompletableFuture<Boolean> answer=new CompletableFuture<>();
             network.waiting(answer);
             post(()->{
                 if(!m.resumed||answer.isDone()){answer.complete(false);return;}
-                AlertDialog dialog=new AlertDialog.Builder(m).setTitle("允许音源访问此域名？")
-                    .setMessage(host+"\n\n音源「"+name+"」可以向它发送搜索词、选曲信息和网络请求。只允许你信任的域名。")
-                    .setPositiveButton("允许并记住",(d,i)->answer.complete(true))
+                if(allowAll()){answer.complete(true);return;}
+                AlertDialog dialog=new LumaDialog(m).setTitle("允许音源访问此域名？")
+                    .setMessage(host+"\n\n「"+name+"」可发送搜索词和选曲信息。选「以后全部允许」后，所有音源可访问公网 HTTPS，不再逐个询问。可在设置中关闭。")
+                    .setPositiveButton("允许此域名",(d,i)->answer.complete(true))
+                    .setNeutralButton("以后全部允许",(d,i)->{
+                        if(answer.isDone())return;
+                        m.prefs.edit().putBoolean("publicSourceAccess",true).apply();
+                        answer.complete(true);
+                    })
                     .setNegativeButton("拒绝",null).setOnDismissListener(d->answer.complete(false)).show();
                 answer.thenRun(()->post(()->dialog.dismiss()));
             });
@@ -100,6 +118,7 @@ final class Online {
             finally{answer.complete(false);}
             check();
             if(!ok){denied.add(host);throw new WebAudio.Problem("未授权域名，请在前台重试");}
+            if(allowAll())return;
             added.add(host);
             if(id!=null){
                 Set<String> hosts=new HashSet<>(prefs.getStringSet("hosts."+id,Collections.emptySet()));
@@ -156,7 +175,7 @@ final class Online {
         LinearLayout box=m.line(true);
         box.setPadding(m.px(16),m.px(8),m.px(16),m.px(8));
         ScrollView scroll=new ScrollView(m);scroll.addView(box);
-        AlertDialog d=new AlertDialog.Builder(m).setTitle("在线音乐").setView(scroll)
+        AlertDialog d=new LumaDialog(m).setTitle("在线音乐").setView(scroll)
                 .setNegativeButton("返回",(v,i)->m.libraries.open()).create();
         LinearLayout actions=m.line(false);m.add(box,actions,-1,44,0);
         m.add(actions,m.button("＋ 导入音源",()->{d.dismiss();importMenu(null);}),0,-1,1);
@@ -200,18 +219,20 @@ final class Online {
                 if(server){
                     run("无法读取连接信息",()->{
                         JSONObject config=new JSONObject(Library.crypt(read(id,"").getString("account"),false));
-                        post(()->new AlertDialog.Builder(m).setTitle(kind).setMessage(config.optString("base")+"\n"+config.optString("user"))
+                        post(()->new LumaDialog(m).setTitle(kind).setMessage(config.optString("base")+"\n"+config.optString("user"))
                             .setPositiveButton("返回",null).show());
                     });return;
                 }
                 String hosts=String.join("\n",prefs.getStringSet("hosts."+id,Collections.emptySet()));
-                new AlertDialog.Builder(m).setTitle("已授权域名").setMessage(hosts.isEmpty()?"暂无授权":hosts)
+                new LumaDialog(m).setTitle("已授权域名").setMessage(
+                    (allowAll()?"已允许全部公网 HTTPS。撤销单独授权前将关闭全局开关。\n\n":"")+(hosts.isEmpty()?"暂无单独授权":hosts))
                     .setPositiveButton("全部撤销",(d,n)->{
+                        m.prefs.edit().putBoolean("publicSourceAccess",false).apply();
                         prefs.edit().remove("hosts."+id).putString("rev."+id,UUID.randomUUID().toString()).apply();
                         stop(id,false);open();
                     }).setNegativeButton("返回",null).show();
             }
-            if(i==4)new AlertDialog.Builder(m).setTitle("移除此源及相关收藏、队列记录？")
+            if(i==4)new LumaDialog(m).setTitle("移除此源及相关收藏、队列记录？")
                 .setPositiveButton("移除",(d,n)->{
                     SharedPreferences.Editor edit=prefs.edit();
                     for(String key:new String[]{"","rev.","off.","hosts.","quality.","kind.","search.","platform."})edit.remove(key+id);
@@ -254,7 +275,7 @@ final class Online {
         if(id!=null){url.setEnabled(false);login.setEnabled(false);}
         TextView hint=m.text("仅连接有可信证书的 HTTPS 服务。"+(MediaServer.JF.equals(kind)?"只保留加密后的登录令牌。":"账号和密码会在本机加密保存。")+"不向音源插件提供凭据。",13,Main.MUTED);
         hint.setSingleLine(false);m.add(form,hint,-1,-2,0);
-        AlertDialog dlg=new AlertDialog.Builder(m).setTitle(kind).setView(scroll).setNegativeButton("取消",null)
+        AlertDialog dlg=new LumaDialog(m).setTitle(kind).setView(scroll).setNegativeButton("取消",null)
             .setPositiveButton("登录",null).create();
         dlg.show();
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -272,21 +293,22 @@ final class Online {
             });
         });
     }
-    private void lists(String id,String selected,int page){
-        run("读取歌单失败，请检查连接和权限",()->{
+    private void lists(String id,String selected,int page,SourceStrip.Page parent){
+        SourceStrip.Page view=parent.child(selected.isEmpty()?"服务器歌单":"歌单曲目");
+        run("读取歌单失败，请检查连接和权限",view,()->{
             if(!enabled(id))return;
             JSONObject result=MediaServer.load(read(id,"")).browse("",selected,page);
             JSONArray rows=result.getJSONArray("tracks");
-            Runnable next=result.optBoolean("more")?()->lists(id,selected,page+1):null;
-            if(!selected.isEmpty()){show(items(id,rows,""),next);return;}
+            Runnable next=result.optBoolean("more")?()->lists(id,selected,page+1,view):null;
+            if(!selected.isEmpty()){show(items(id,rows,""),next,view);return;}
             ArrayList<String> names=new ArrayList<>(),keys=new ArrayList<>();
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);
                 names.add(SourceFormat.label(row.getString("title")));keys.add(row.getString("id"));
             }
             if(next!=null)names.add("下一页");
-            post(()->m.shelf.select("服务器歌单",names.toArray(new String[0]),n->{
-                if(n==keys.size())next.run();else lists(id,keys.get(n),1);
+            post(()->view.show(names.toArray(new String[0]),n->{
+                if(n==keys.size())next.run();else lists(id,keys.get(n),1,view);
             }));
         });
     }
@@ -301,7 +323,9 @@ final class Online {
         });
     }
     private void importMenu(String id){
-        m.shelf.select(id==null?"导入自定义源":"更新并重新授权",new String[]{"选择文件 · JS / JSON / M3U","从 HTTPS 地址导入","粘贴脚本或歌单"},i->{
+        new LumaDialog(m).setTitle(id==null?"导入自定义源":"更新并重新授权")
+            .choices(new String[]{"选择文件","从链接导入","粘贴内容"},
+                new String[]{"打开 JS、JSON 或 M3U 文件","输入音源的 HTTPS 直链","粘贴完整脚本或歌单"},(dialog,i)->{
             if(i==0){
                 replacing=id;
                 try{m.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),72);}
@@ -317,13 +341,13 @@ final class Online {
                 text.setHint("粘贴完整 JS、JSON 或 M3U");
                 text.setSingleLine(false);text.setMinLines(3);text.setMaxLines(6);
                 text.setSaveEnabled(false);
-                new AlertDialog.Builder(m).setTitle("音源内容").setView(text).setNegativeButton("取消",null)
+                new LumaDialog(m).setTitle("音源内容").setView(text).setNegativeButton("取消",null)
                     .setPositiveButton("继续",(d,n)->{
                         String raw=text.getText().toString();
                         run("无法识别此音源",()->preview(id,raw));
                     }).show();
             }
-        });
+        }).setNegativeButton("返回",null).show();
     }
     void importFile(Uri uri){
         String id=replacing;replacing=null;
@@ -339,7 +363,7 @@ final class Online {
         boolean js=data.has("script");
         String note=js?"仅导入可信脚本。脚本会在隔离进程中运行，可向获准域名发送搜索词和歌曲信息。不支持登录和完整 Node 环境。":
             data.getJSONArray("tracks").length()+" 个条目 · 播放时确认域名";
-        post(()->new AlertDialog.Builder(m).setTitle((id==null?"导入":"更新")+" · "+data.optString("name"))
+        post(()->new LumaDialog(m).setTitle((id==null?"导入":"更新")+" · "+data.optString("name"))
             .setMessage(note).setNegativeButton("取消",null).setPositiveButton(js?"检测并导入":"导入",(d,i)->
                 run("导入失败，脚本未提供支持的接口、依赖缺失或运行超时",()->install(id,data))).show());
     }
@@ -364,7 +388,7 @@ final class Online {
         post(()->{
             if(old!=null)stop(old,false);
             m.message(kind+" · "+name+" 已就绪");
-            if(isLx(id))m.sources.open(id);else open();
+            if(enabled(id))m.sources.open(id);else open();
         });
     }
     private boolean searchable(String id){
@@ -413,7 +437,7 @@ final class Online {
     }
     private void musicFree(String id,SourceStrip.Page page){
         run("无法读取插件功能，请检查音源",page,()->{
-            Grant g=new Grant(id,prefs.getString(id,""));
+            Grant g=new Grant(id,name(id),page.network);
             JSONObject data=read(id,""),caps=data.optJSONObject("caps");
             if(caps==null){
                 // Upgrade existing sources without requiring another file import.
@@ -425,62 +449,58 @@ final class Online {
             ArrayList<Runnable> actions=new ArrayList<>();
             if(caps.optBoolean("search")){
                 names.add("搜索歌曲");
-                actions.add(()->m.shelf.input("搜索 · "+g.name,"歌曲或歌手",q->search(id,q,1)));
+                actions.add(()->m.shelf.input("搜索 · "+g.name,"歌曲或歌手",q->search(id,q,1,page)));
             }
             if(caps.optBoolean("lists")){
                 names.add("榜单与分类");
-                actions.add(()->charts(id));
+                actions.add(()->charts(id,page));
             }
             if(caps.optBoolean("playlist")){
                 names.add("打开分享歌单");
                 actions.add(()->m.shelf.input("将公开歌单链接交给 "+g.name,"仅限公开链接，请勿包含口令或令牌",
-                    q->musicPage(id,"playlist",q,null,1,0)));
+                    q->musicPage(id,"playlist",q,null,1,0,page)));
             }
-            post(()->{
-                if(page!=null)page.show(names.toArray(new String[0]),n->actions.get(n).run());
-                else if(actions.size()==1)actions.get(0).run();
-                else m.shelf.select(g.name,names.toArray(new String[0]),n->actions.get(n).run());
-            });
+            post(()->page.show(names.toArray(new String[0]),n->actions.get(n).run()));
         });
     }
-    private void charts(String id){
-        m.message("正在读取榜单…");
-        run("无法读取插件榜单，请检查授权或服务状态",()->{
-            Grant g=new Grant(id,prefs.getString(id,""));
+    private void charts(String id,SourceStrip.Page parent){
+        SourceStrip.Page view=parent.child("榜单与分类");
+        run("无法读取插件榜单，请检查授权或服务状态",view,()->{
+            Grant g=new Grant(id,name(id),view.network);
             JSONArray lists=g.call(read(id,""),new JSONObject().put("op","lists")).getJSONArray("lists");
             String[] names=new String[lists.length()];
             for(int i=0;i<names.length;i++){
                 JSONObject row=lists.getJSONObject(i);
                 String group=SourceFormat.label(row.optString("group"));
-                names[i]=(group.isEmpty()?"":group+" · ")+SourceFormat.label(row.optString("title"));
+                names[i]=SourceFormat.label(row.optString("title"))+(group.isEmpty()?"":"\n"+group);
             }
-            post(()->m.shelf.select("榜单与分类",names,i->musicPage(id,"detail","",lists.optJSONObject(i),1,0)));
+            post(()->view.show(names,i->musicPage(id,"detail","",lists.optJSONObject(i),1,0,view)));
         });
     }
-    private void musicPage(String id,String op,String query,JSONObject entry,int page,int offset){
-        m.message("正在读取曲目…");
-        run("读取失败，请检查插件、网络或域名授权",()->{
-            Grant g=new Grant(id,prefs.getString(id,""));
+    private void musicPage(String id,String op,String query,JSONObject entry,int page,int offset,SourceStrip.Page parent){
+        String title=entry!=null?SourceFormat.label(entry.optString("title")):op.equals("search")?"搜索结果":"分享歌单";
+        SourceStrip.Page view=parent.child(title);
+        run("读取失败，请检查插件、网络或域名授权",view,()->{
+            Grant g=new Grant(id,name(id),view.network);
             JSONObject args=new JSONObject().put("op",op).put("query",query).put("item",entry)
                 .put("page",page).put("offset",offset);
             JSONObject result=g.call(read(id,""),args);
             int next=Math.max(0,result.optInt("offset"));
             show(items(id,result.getJSONArray("tracks"),""),result.optBoolean("more")?
-                ()->musicPage(id,op,query,entry,next==0?page+1:page,next):null);
+                ()->musicPage(id,op,query,entry,next==0?page+1:page,next,view):null,view);
         });
     }
     void browse(String id,SourceStrip.Page page){
-        if(page==null&&isLx(id)){m.sources.open(id);return;}
+        if(page==null){m.sources.open(id);return;}
         String kind=prefs.getString("kind."+id,"");
         if(MediaServer.supports(kind)){
             String[] options={"搜索歌曲","浏览歌曲","服务器歌单"};
             java.util.function.IntConsumer action=i->{
-                if(i==0)m.shelf.input("搜索 · "+kind,"歌名或歌手",q->search(id,q,1));
-                else if(i==1)search(id,"",1);
-                else lists(id,"",1);
+                if(i==0)m.shelf.input("搜索 · "+kind,"歌名或歌手",q->search(id,q,1,page));
+                else if(i==1)search(id,"",1,page);
+                else lists(id,"",1,page);
             };
-            if(page!=null)page.show(options,action);
-            else m.shelf.select(name(id),options,action::accept);
+            page.show(options,action);
             return;
         }
         if("MusicFree".equals(kind)){
@@ -503,7 +523,8 @@ final class Online {
         m.shelf.input("输入平台曲目 ID 或 musicInfo 对象","songmid 或 JSON",str->
             run("曲目信息缺少 songmid",()->{
                 JSONObject info=str.startsWith("{")?new JSONObject(str):new JSONObject().put("songmid",str);
-                show(items(id,new JSONArray().put(SourceFormat.lx(key,info)),""),null);
+                ArrayList<Choice> list=items(id,new JSONArray().put(SourceFormat.lx(key,info)),"");
+                if(!list.isEmpty())post(()->play(list,0));
             }));
     }
     void loadHome(LxHome home,WebAudio.Session session,String key,boolean fresh,String q,int page){
@@ -524,23 +545,23 @@ final class Online {
             }
         });
     }
-    private JSONObject searchPage(String id,String q,int page)throws Exception{
-        Grant g=new Grant(id,prefs.getString(id,""));
+    private JSONObject searchPage(String id,String q,int page,WebAudio.Session network)throws Exception{
+        Grant g=new Grant(id,name(id),network);
         g.check();
         if(MediaServer.supports(prefs.getString("kind."+id,"")))return MediaServer.load(read(id,"")).browse(q,null,page);
         return g.call(read(id,""),new JSONObject().put("op","search").put("query",q).put("page",page));
     }
-    private void search(String id,String q,int page){
-        if("MusicFree".equals(prefs.getString("kind."+id,""))){musicPage(id,"search",q,null,page,0);return;}
-        m.message("搜索中…");
-        run("搜索失败，请检查连接、账号或音源授权",()->{
-            JSONObject result=searchPage(id,q,page);
-            show(items(id,result.getJSONArray("tracks"),""),result.optBoolean("more")?()->search(id,q,page+1):null);
+    private void search(String id,String q,int page,SourceStrip.Page parent){
+        if("MusicFree".equals(prefs.getString("kind."+id,""))){musicPage(id,"search",q,null,page,0,parent);return;}
+        SourceStrip.Page view=parent.child(q.isEmpty()?"浏览歌曲":"搜索结果");
+        run("搜索失败，请检查连接、账号或音源授权",view,()->{
+            JSONObject result=searchPage(id,q,page,view.network);
+            show(items(id,result.getJSONArray("tracks"),""),result.optBoolean("more")?()->search(id,q,page+1,view):null,view);
         });
     }
     private void searchAll(Map<String,String> map,String q){
-        m.message("搜索中…");
-        run("搜索失败",()->{
+        SourceStrip.Page view=m.sources.results("跨源搜索");
+        run("搜索失败",view,()->{
             ArrayList<Choice> results=new ArrayList<>();
             int failed=0;
             for(String id:map.keySet()){
@@ -549,19 +570,19 @@ final class Online {
                 if(!searchable(id))continue;
                 try{
                     boolean list="歌单".equals(kind);
-                    JSONObject page=list?read(id,""):searchPage(id,q,1);
+                    JSONObject page=list?read(id,""):searchPage(id,q,1,view.network);
                     results.addAll(items(id,page.getJSONArray("tracks"),list?q:""));
                 }catch(Exception e){failed++;}
             }
             if(failed>0)post(()->m.message("部分音源无法响应"));
-            combine(results);
+            combine(results,view);
         });
     }
     private static class Choice{
         Song song;JSONObject row;String label,blocked="";
         final ArrayList<Choice> alternatives=new ArrayList<>();
     }
-    private void combine(ArrayList<Choice> results){
+    private void combine(ArrayList<Choice> results,SourceStrip.Page page){
         LinkedHashMap<String,Choice> songs=new LinkedHashMap<>();
         for(Choice c:results){
             String key=c.song.artist.isEmpty()||!c.blocked.isEmpty()?c.song.key():
@@ -570,7 +591,7 @@ final class Online {
             if(first==null)songs.put(key,c);
             else first.alternatives.add(c);
         }
-        show(new ArrayList<>(songs.values()),null);
+        show(new ArrayList<>(songs.values()),null,page);
     }
     private ArrayList<Choice> items(String id,JSONArray rows,String filter)throws Exception{
         ArrayList<Choice> list=new ArrayList<>();
@@ -592,17 +613,14 @@ final class Online {
         }
         return list;
     }
-    private void show(ArrayList<Choice> list,Runnable next){
-        show(list,next,null);
-    }
     private void show(ArrayList<Choice> list,Runnable next,SourceStrip.Page page){
         post(()->{
-            if(page!=null){page.show(list.stream().map(c->c.label).toArray(String[]::new),n->play(list,n));return;}
-            if(list.isEmpty()){m.message("没有匹配曲目");return;}
+            if(!page.current())return;
+            page.title=(page.title==null?name(page.id):page.title)+" · "+list.size()+" 首";
             ArrayList<String> names=new ArrayList<>();
             for(Choice c:list)names.add(c.label+(c.alternatives.isEmpty()?"":" · "+(1+c.alternatives.size())+" 个版本"));
             if(next!=null)names.add("下一页");
-            m.shelf.select("在线音乐 · "+list.size()+" 首",names.toArray(new String[0]),n->{
+            page.show(names.toArray(new String[0]),n->{
                 if(n==list.size()){next.run();return;}
                 Choice selected=list.get(n);
                 if(!selected.alternatives.isEmpty()){
@@ -610,7 +628,7 @@ final class Online {
                     options.add(0,selected);
                     String[] versions=options.stream().map(c->prefs.getString(c.song.id,"")+" · "+
                         prefs.getString("kind."+c.song.id,"")+(c.song.album.isEmpty()?"":"\n"+c.song.album)).toArray(String[]::new);
-                    m.shelf.select("选择来源 · "+selected.song.title,versions,i->{
+                    page.child("选择来源 · "+selected.song.title).show(versions,i->{
                         list.set(n,options.get(i));play(list,n);
                     });
                     return;

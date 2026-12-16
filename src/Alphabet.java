@@ -103,7 +103,7 @@ final class Alphabet extends View implements AbsListView.OnScrollListener {
         LinearLayout body=m.line(true);
         int p=m.px(16);body.setPadding(p,p,p,p);body.setBackground(m.bg(Main.INK,0));
         ScrollView scroll=new ScrollView(m);scroll.addView(body);
-        AlertDialog dialog=new AlertDialog.Builder(m).setView(scroll).create();
+        AlertDialog dialog=new LumaDialog(m).setView(scroll).create();
         TextView header=m.text(phone?"按首字母跳转":"",18,Main.MINT);
         header.setEllipsize(TextUtils.TruncateAt.START);m.add(body,header,-1,36,0);
         String keys=phone?LETTERS:"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";

@@ -146,6 +146,17 @@ public class TvKeys extends Instrumentation {
         ui(()->m.sources.focusTab());key(right);key(right);key(ok);
         until(()->m.sources.online()&&m.sources.actions.getCount()==3,"inline server");
         key(down);expect(m.sources.actions,"server actions");
+        ui(()->{
+            SourceStrip.Page charts=m.sources.results("目录");
+            String[] labels=new String[60];java.util.Arrays.fill(labels,"分类\n标题");
+            charts.show(labels,n->charts.child("歌曲").show(new String[]{"标题\n艺人"},i->{}));
+        });
+        row(m.sources.actions,32);int chartY=y(m.sources.actions);key(ok);
+        until(()->m.sources.nested()&&m.sources.actions.getCount()==1,"inline tracks");
+        key(back);same(m.sources.actions,32,chartY);
+        ui(()->m.sources.open("web-demo"));
+        until(()->m.sources.actions.getCount()==3,"return server");
+        key(down);expect(m.sources.actions,"server after inline tracks");
         key(right);until(()->m.sources.hasFocus(),"back to source strip");
         key(left);key(left);key(left);key(ok);
         until(()->!m.loading&&!m.sources.online()&&"qa".equals(m.catalog.active.id),"restore files");
@@ -225,7 +236,7 @@ public class TvKeys extends Instrumentation {
         until(()->!p.loading,"refresh on controls");expect(m.play,"keep controls during refresh");
         check(m.song==null,"no playback");
     }
-    void lyricResults(){
+    void lyricResults()throws Exception{
         LyricMatch m=new LyricMatch("Moon","Singer/Studio",196000);
         String text="[00:01]a\n[00:02]b";
         LyricSources.Hit plain=new LyricSources.Hit("Moon","Singer/Studio",196,"a\nb",0,m);
@@ -236,6 +247,22 @@ public class TvKeys extends Instrumentation {
         r.merge(java.util.Arrays.asList(plain,timed,duplicate,exact));
         check(r.hits.size()==3&&r.hits.get(0)==exact&&r.hits.get(1).timed&&r.hits.get(2)==plain,"lyrics order + duplicates");
         check(LyricSources.names(1).equals("LRCLIB")&&!LyricSources.names(6).contains("LRCLIB"),"source opt-in");
+        JSONObject song=SourceFormat.lx("wy",new JSONObject().put("songmid",3000000001L));
+        LyricSources.Target wy=LyricSources.Target.from(song);
+        check(wy.id==3000000001L&&wy.enabled(4)&&!wy.enabled(3),"original platform opt-in");
+        JSONObject q=new JSONObject().put("songmid","abc").put("songId",21);
+        LyricSources.Target qq=LyricSources.Target.from(SourceFormat.lx("tx",q));
+        check(qq.id==21&&qq.enabled(2)&&!qq.enabled(4),"QQ numeric ID");
+        check(LyricSources.Target.from(SourceFormat.lx("kw",q))==null,"no cross-platform ID");
+        check(LyricSources.Target.from(SourceFormat.lx("wy",q.put("songmid","4&query=1")))==null,"no URL parameters");
+        LyricSources.Hit idText=new LyricSources.Hit("Moon","Singer",195,"a\nb",2,m,true);
+        LyricSources.Hit idTimed=new LyricSources.Hit("Moon","Singer",195,text,2,m,true);
+        LyricSources.Results ranked=new LyricSources.Results();
+        ranked.merge(java.util.Arrays.asList(exact,idTimed,idText));
+        check(ranked.hits.get(0)==idTimed&&ranked.hits.get(1)==exact,"ID synced > matching synced > ID plain");
+        check(!LyricMatch.usable("[00:00]暂无歌词\n[00:02]纯音乐，请欣赏",196000),"placeholder");
+        check(!LyricMatch.usable("[00:05]a\n[08:00]b",196000),"wrong timeline");
+        log("Lyrics OK");
     }
     void servers()throws Exception{
         for(boolean jf:new boolean[]{true,false}){

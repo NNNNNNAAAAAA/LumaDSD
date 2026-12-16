@@ -99,7 +99,7 @@ final class Updates {
                     busy=false;
                     if(!visible())return;
                     if(compare(r.version,current())<=0){if(manual)ui.message("已是最新版本 "+current());return;}
-                    new AlertDialog.Builder(ui).setTitle("发现新版本 "+r.version)
+                    new LumaDialog(ui).setTitle("发现新版本 "+r.version)
                         .setMessage(Variant.NAME+"  ·  "+String.format(Locale.ROOT,"%.1f MB",r.bytes/1e6)+"\n下载后将验证文件和签名，由系统确认安装。")
                         .setNegativeButton("稍后",null).setPositiveButton("下载",(d,i)->download(r)).show();
                 });

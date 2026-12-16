@@ -16,7 +16,7 @@ final class LibraryMenu {
 
     private void show(AlertDialog dlg){
         dlg.show();
-        dlg.getWindow().setLayout(ui.px(Main.PHONE?372:576),ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlg.getWindow().setLayout(ui.px(Main.PHONE?352:576),ViewGroup.LayoutParams.WRAP_CONTENT);
     }
     private LinearLayout form(){
         LinearLayout l=ui.line(true);
@@ -52,7 +52,7 @@ final class LibraryMenu {
     }
     void open(){
         LinearLayout panel=form();
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle("音乐源").setView(scroll(panel))
+        AlertDialog dlg=new LumaDialog(ui).setTitle("音乐源").setView(scroll(panel))
             .setNeutralButton("扫描音乐库",(d,i)->ui.shelf.scanMenu())
             .setNegativeButton("关闭",null).create();
         LinearLayout tools=ui.line(false);ui.add(panel,tools,-1,46,0);
@@ -85,7 +85,7 @@ final class LibraryMenu {
     }
     private void folders(Entry group){
         LinearLayout panel=form();
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle(group.name).setView(scroll(panel))
+        AlertDialog dlg=new LumaDialog(ui).setTitle(group.name).setView(scroll(panel))
             .setNegativeButton("返回",(d,i)->open()).create();
         if(!group.groupOnly()){
             tile(panel,"继续浏览原位置",group.description(),data.active==group,
@@ -106,14 +106,14 @@ final class LibraryMenu {
     }
     private void destination(Entry pin){
         LinearLayout panel=form();
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle("添加到哪个音乐库？").setView(scroll(panel))
+        AlertDialog dlg=new LumaDialog(ui).setTitle("添加到哪个音乐库？").setView(scroll(panel))
             .setNegativeButton("取消",null).create();
         ui.add(panel,ui.text(pin.name,16,Main.MINT),-1,30,0);
         option(panel,"＋ 新建音乐库并添加",()->{
             dlg.dismiss();
             LinearLayout box=form();
             EditText name=ui.input(box,"音乐库名称","",false);
-            AlertDialog create=new AlertDialog.Builder(ui).setTitle("新建音乐库").setView(box)
+            AlertDialog create=new LumaDialog(ui).setTitle("新建音乐库").setView(box)
                 .setNegativeButton("取消",null).setPositiveButton("创建并添加",null).create();
             show(create);
             create.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -146,7 +146,7 @@ final class LibraryMenu {
     }
     private void manage(Entry item){
         LinearLayout panel=form();
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle(item.name).setView(scroll(panel))
+        AlertDialog dlg=new LumaDialog(ui).setTitle(item.name).setView(scroll(panel))
             .setNegativeButton("返回",(d,i)->backToList(item)).create();
         TextView info=ui.text(item.description(),13,Main.MINT);
         info.setSingleLine(false);info.setMaxLines(3);
@@ -161,7 +161,7 @@ final class LibraryMenu {
         String count=removed.isEmpty()?"":"和其中的 "+removed.size()+" 个目录配置";
         removed.add(item);
         boolean playing=removed.stream().anyMatch(ui::queued);
-        new AlertDialog.Builder(ui).setTitle("移除「"+item.name+"」？")
+        new LumaDialog(ui).setTitle("移除「"+item.name+"」？")
             .setMessage("仅移除此设备上的记录"+count+"，保留所有原始文件。"+(playing?"此库的播放和队列会停止。":""))
             .setNegativeButton("取消",(d,i)->backToList(item)).setPositiveButton("移除",(d,i)->{
                 boolean active=removed.contains(data.active);
@@ -210,7 +210,7 @@ final class LibraryMenu {
         LinearLayout box=form();
         EditText name=ui.input(box,value.shortcut()?"目录名称":"音乐库名称",value.name,false);
         name.selectAll();
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle(before==null?"添加音乐库":"重命名").setView(box)
+        AlertDialog dlg=new LumaDialog(ui).setTitle(before==null?"添加音乐库":"重命名").setView(box)
             .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         show(dlg);
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -236,7 +236,7 @@ final class LibraryMenu {
         EditText pass=ui.input(box,saved?"同一主机与账号留空保留原密码":"密码 · 仅在本机加密保存","",true);
         ui.add(box,ui.text("只填 IP 可浏览共享，支持 主机:端口",13,Main.MINT),-1,24,0);
         ui.add(box,ui.text("外出访问可填写 VPN 内可达的地址",13,Main.MUTED),-1,24,0);
-        AlertDialog dlg=new AlertDialog.Builder(ui).setTitle(before==null?"添加 SMB 音乐库":before.shortcut()?"编辑 SMB 目录":"编辑 SMB 音乐库")
+        AlertDialog dlg=new LumaDialog(ui).setTitle(before==null?"添加 SMB 音乐库":before.shortcut()?"编辑 SMB 目录":"编辑 SMB 音乐库")
             .setView(scroll(box)).setNegativeButton("取消",(d,i)->backToList(before))
             .setNeutralButton("仅保存",null).setPositiveButton("保存并打开",null).create();
         show(dlg);

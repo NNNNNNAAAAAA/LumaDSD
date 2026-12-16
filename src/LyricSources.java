@@ -12,6 +12,22 @@ import org.json.*;
 final class LyricSources {
     static final String[] NAMES={"LRCLIB","QQ 音乐","网易云音乐"};
     static final int ALL=(1<<NAMES.length)-1;
+    static final class Target {
+        final int provider;
+        final long id;
+        private Target(int provider,long id){this.provider=provider;this.id=id;}
+        static Target from(JSONObject row){
+            JSONObject info=row.optJSONObject("musicInfo");
+            String platform=row.optString("source");
+            if(info==null||!platform.equals(info.optString("source",platform)))return null;
+            boolean qq="tx".equals(platform);
+            if(!qq&&!"wy".equals(platform))return null;
+            String number=info.optString(qq?"songId":"songmid");
+            if(!number.matches("[1-9][0-9]{0,17}"))return null;
+            return new Target(qq?1:2,Long.parseLong(number));
+        }
+        boolean enabled(int mask){return (mask&(1<<provider))!=0;}
+    }
     static String names(int mask){
         List<String> list=new ArrayList<>();
         for(int i=0;i<NAMES.length;i++)if((mask&(1<<i))!=0)list.add(NAMES[i]);
@@ -19,13 +35,17 @@ final class LyricSources {
     }
     static final class Hit {
         final String name,artist,text,source;
-        final boolean timed;
+        final boolean timed,direct;
         final int seconds,score;
         Hit(String name,String artist,int seconds,String text,int provider,LyricMatch match){
+            this(name,artist,seconds,text,provider,match,false);
+        }
+        Hit(String name,String artist,int seconds,String text,int provider,LyricMatch match,boolean direct){
             this.name=name;this.artist=artist;this.seconds=seconds;this.text=text;
+            this.direct=direct;
             source=NAMES[provider];
             timed=LyricMatch.synchronizedText(text);
-            score=match.score(name,artist,seconds,timed);
+            score=direct?LyricMatch.EXACT+1+(timed?LyricMatch.SYNC:0):match.score(name,artist,seconds,timed);
         }
     }
     static final class Results {
@@ -40,9 +60,21 @@ final class LyricSources {
     }
     private final ExecutorService workers=Executors.newFixedThreadPool(NAMES.length);
     void close(){workers.shutdownNow();}
-    Results search(int mask,LyricMatch match,String manual,BooleanSupplier active)throws InterruptedException{
+    Results search(int mask,LyricMatch match,String manual,Target target,BooleanSupplier active)throws InterruptedException{
         Results result=new Results();
         List<Hit> found=Collections.synchronizedList(new ArrayList<>());
+        // Prefer the actual recording and avoid broadcasting its title to other providers.
+        if(manual==null&&target!=null&&target.enabled(mask)){
+            Query q=new Query(target.provider,match,null,active,found);
+            try{
+                if(q.direct(target.id)){
+                    result.merge(found);return result;
+                }
+            }catch(Exception ignored){/* A failed ID lookup can still use metadata search. */}
+        }
+        if(!active.getAsBoolean()||manual==null&&(match.title.isEmpty()||match.artist.isEmpty())){
+            result.merge(found);return result;
+        }
         CompletionService<Boolean> tasks=new ExecutorCompletionService<>(workers);
         List<Future<Boolean>> pending=new ArrayList<>();
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
@@ -88,11 +120,12 @@ final class LyricSources {
         void check()throws InterruptedIOException{
             if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())throw new InterruptedIOException();
         }
+        boolean resolvingId;
         String get(String url)throws Exception{
             check();
             HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-            c.setRequestProperty("User-Agent","LumaDSD/0.9.5");
-            c.setConnectTimeout(4000);c.setReadTimeout(5000);c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent","LumaDSD/0.9.11");
+            c.setConnectTimeout(resolvingId?2500:4000);c.setReadTimeout(resolvingId?3000:5000);c.setInstanceFollowRedirects(false);
             try{
                 if(c.getResponseCode()!=200)throw new IOException();
                 try(InputStream in=c.getInputStream();ByteArrayOutputStream data=new ByteArrayOutputStream()){
@@ -107,14 +140,28 @@ final class LyricSources {
             }finally{c.disconnect();}
         }
         boolean accept(String title,String artist,int sec,String text)throws Exception{
+            return accept(title,artist,sec,text,false);
+        }
+        boolean accept(String title,String artist,int sec,String text,boolean direct)throws Exception{
             if(text==null||text.trim().isEmpty()||text.length()>256*1024)return false;
-            if(manual==null&&match.score(title,artist,sec,false)<0)return false;
+            if(manual==null&&!direct&&match.score(title,artist,sec,false)<0)return false;
             check();
-            Hit h=new Hit(title,artist,sec,text,provider,match);
-            if(!h.timed&&(text.contains("纯音乐，请欣赏")||text.contains("纯音乐，请您欣赏")||
-                    text.contains("暂无歌词")||Lrc.parse(text).lines.isEmpty()))return false;
+            Hit h=new Hit(title,artist,sec,text,provider,match,direct);
+            if(!LyricMatch.usable(text,manual==null?match.duration:0))return false;
             found.add(h);
             return h.timed;
+        }
+        boolean direct(long id)throws Exception{
+            resolvingId=true;
+            String text;
+            if(provider==2)text=neteaseText(id);
+            else{
+                JSONObject batch=qqBatch().put("l0",qqLyrics(id));
+                JSONObject part=qqReply(batch).getJSONObject("l0");
+                if(part.optInt("code",-1)!=0)throw new IOException();
+                text=qqText(part.getJSONObject("data"),id);
+            }
+            return accept(match.title,match.artist,(int)Math.round(match.duration/1000.0),text,true);
         }
         void run()throws Exception{
             if(words.length()>500)throw new IOException();
@@ -154,14 +201,35 @@ final class LyricSources {
                 int seconds=(int)Math.round(o.optLong("duration")/1000.0);
                 if(manual==null&&match.score(title,artist,seconds,false)<0)continue;
                 attempts++;
-                JSONObject body=new JSONObject(get("https://music.163.com/api/song/lyric?id="+o.getLong("id")+"&lv=1&kv=1&tv=-1"));
-                if(body.optInt("code")!=200)throw new IOException();
-                JSONObject lrc=body.optJSONObject("lrc");
-                if(lrc!=null&&!lrc.isNull("lyric")&&accept(title,artist,seconds,lrc.optString("lyric"))&&manual==null)return;
+                if(accept(title,artist,seconds,neteaseText(o.getLong("id")))&&manual==null&&
+                        match.score(title,artist,seconds,false)==LyricMatch.EXACT)return;
             }
+        }
+        String neteaseText(long id)throws Exception{
+            JSONObject body=new JSONObject(get("https://music.163.com/api/song/lyric?id="+id+"&lv=1&kv=1&tv=-1"));
+            if(body.optInt("code")!=200)throw new IOException();
+            JSONObject lrc=body.optJSONObject("lrc");
+            return lrc==null||lrc.isNull("lyric")?"":lrc.optString("lyric");
         }
         JSONObject request(String module,String method,JSONObject param)throws JSONException{
             return new JSONObject().put("module",module).put("method",method).put("param",param);
+        }
+        JSONObject qqBatch()throws JSONException{
+            return new JSONObject().put("comm",new JSONObject().put("ct",19).put("cv",0));
+        }
+        JSONObject qqLyrics(long id)throws JSONException{
+            return request("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
+                new JSONObject().put("songID",id).put("qrc",0).put("trans",0).put("roma",0));
+        }
+        JSONObject qqReply(JSONObject batch)throws Exception{
+            JSONObject reply=new JSONObject(get("https://u.y.qq.com/cgi-bin/musicu.fcg?data="+enc(batch.toString())));
+            if(reply.optInt("code",-1)!=0)throw new IOException();
+            return reply;
+        }
+        String qqText(JSONObject data,long id){
+            if(data.optLong("songID",id)!=id||data.optInt("crypt")!=0||data.isNull("lyric"))return "";
+            try{return new String(Base64.getDecoder().decode(data.optString("lyric").trim()),StandardCharsets.UTF_8);}
+            catch(IllegalArgumentException ignored){return "";}
         }
         void qq()throws Exception{
             JSONObject search=new JSONObject(get("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key="+enc(words)));
@@ -169,7 +237,7 @@ final class LyricSources {
             JSONObject group=search.getJSONObject("data").optJSONObject("song");
             JSONArray rows=group==null?null:group.optJSONArray("itemlist");
             if(rows==null)return;
-            JSONObject batch=new JSONObject().put("comm",new JSONObject().put("ct",19).put("cv",0));
+            JSONObject batch=qqBatch();
             List<Long> ids=new ArrayList<>();
             for(int i=0;i<rows.length()&&ids.size()<3;i++){
                 JSONObject o=rows.getJSONObject(i);
@@ -179,12 +247,10 @@ final class LyricSources {
                 int n=ids.size();ids.add(id);
                 batch.put("d"+n,request("music.pf_song_detail_svr","get_song_detail_yqq",
                         new JSONObject().put("song_mid",mid).put("song_type",0)));
-                batch.put("l"+n,request("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
-                        new JSONObject().put("songID",id).put("qrc",0).put("trans",0).put("roma",0)));
+                batch.put("l"+n,qqLyrics(id));
             }
             if(ids.isEmpty())return;
-            JSONObject reply=new JSONObject(get("https://u.y.qq.com/cgi-bin/musicu.fcg?data="+enc(batch.toString())));
-            if(reply.optInt("code",-1)!=0)throw new IOException();
+            JSONObject reply=qqReply(batch);
             boolean ok=false;
             for(int i=0;i<ids.size();i++){
                 JSONObject d=reply.optJSONObject("d"+i),l=reply.optJSONObject("l"+i);
@@ -193,12 +259,7 @@ final class LyricSources {
                 long id=ids.get(i);
                 if(t.optLong("id")!=id||a.optLong("songID",id)!=id)continue;
                 ok=true;
-                String raw=a.optString("lyric","");
-                if(raw.isEmpty()||a.optInt("crypt")!=0)continue;
-                try{
-                    String text=new String(Base64.getDecoder().decode(raw.trim()),StandardCharsets.UTF_8);
-                    accept(t.getString("title"),credits(t.getJSONArray("singer")),t.getInt("interval"),text);
-                }catch(IllegalArgumentException ignored){}
+                accept(t.getString("title"),credits(t.getJSONArray("singer")),t.getInt("interval"),qqText(a,id));
             }
             if(!ok)throw new IOException();
         }

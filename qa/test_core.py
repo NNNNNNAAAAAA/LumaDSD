@@ -74,6 +74,29 @@ class CoreTest {
         assert sorted.equals(Arrays.asList("阿里山","Été","《青花瓷》","周杰伦","2026")):sorted;
         for(int i=0;i<5;i++)assert keys.get(sorted.get(i)).section==Initials.ABC.indexOf("aeqz#".charAt(i));
         System.out.println("PASS: offline initials, mixed scripts, pinyin, field search, A-Z sections");
+        LyricMatch theme=new LyricMatch("故乡","歌手甲/制作组/录音室",284408);
+        String full="故乡（《旅途》山海篇片尾曲）（Home）";
+        assert theme.canRetry()&&theme.lead.equals("歌手甲")&&theme.base.equals("故乡");
+        assert theme.score(full,"歌手甲",284,false)>=0;
+        assert theme.score(full,"歌手甲",286,false)>=0;
+        assert theme.score(full,"歌手甲",287,true)<0;
+        assert theme.score(full,"歌手乙",284,true)<0;
+        assert theme.score(full,"歌手甲/歌手乙",284,true)<0;
+        assert theme.score("故乡人","歌手甲",284,false)<0;
+        assert theme.score(full,"歌手甲",0,false)<0;
+        for(String suffix:new String[]{" (Live)","（伴奏）"," (Remix)","（翻唱）","（Demo）","（现场版）"})
+            assert theme.score(full+suffix,"歌手甲",284,true)<0;
+        assert theme.score(full,"歌手甲",285,true)>theme.score(full,"歌手甲",284,false);
+        LyricMatch tagged=new LyricMatch(full,"歌手甲",284000);
+        assert tagged.canRetry()&&tagged.base.equals("故乡");
+        assert tagged.score("故乡","歌手甲",284,true)>=0;
+        assert tagged.score(full,"歌手甲",288,false)>tagged.score("故乡","歌手甲",284,true);
+        assert tagged.score(full,"歌手甲",289,true)<0;
+        assert !new LyricMatch("普通歌曲","歌手甲",0).canRetry();
+        assert new LyricMatch("故乡","歌手甲",0).score(full,"歌手甲",284,false)<0;
+        assert LyricMatch.identity(full,"歌手甲",284,"a\r\nb").equals(LyricMatch.identity(full,"歌手甲",284,"a\nb "));
+        assert !LyricMatch.identity(full,"歌手甲",284,"a").equals(LyricMatch.identity(full,"歌手甲",284,"b"));
+        System.out.println("PASS: soundtrack credits, lead artist, duration, distinct versions and duplicate lyrics");
         Lrc l = Lrc.parse("[offset:+200]\n[00:02.30][00:04.300]Two\n[00:02.3]二\n[00:01.00]One");
         assert l.timed && l.lines.size()==3;
         assert l.index(799)==-1 && l.index(800)==0;
@@ -148,5 +171,5 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(test, encoding='utf-8')
     dep = str(root / 'local/libs/*')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'TagText', 'Lrc', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'TagText', 'Lrc', 'LyricMatch', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

@@ -98,7 +98,7 @@ final class Lyrics {
         m.post(job,()->{
             if(version!=v)return;
             lrc=parsed;current=highlight=-1;origin=base;hold=0;
-            source=parsed.lines.isEmpty()?"暂无歌词":labelText+(parsed.timed?"":" · 纯文本");
+            source=parsed.lines.isEmpty()?(raw.isEmpty()?labelText:"暂无歌词"):labelText+(parsed.timed?"":" · 纯文本");
             refreshLabel();rows.notifyDataSetChanged();list.setSelection(0);
             if(!Main.PHONE&&parsed.lines.isEmpty()&&panel.getVisibility()==View.VISIBLE)m.expand(false);
             if(Main.PHONE)m.lyricSpace(!parsed.lines.isEmpty());
@@ -128,17 +128,17 @@ final class Lyrics {
             if(prefs.getBoolean("online",false)&&!s.artist.isEmpty()&&!job.cancelled){
                 search(job,s,v,null);return;
             }
-            display(job,v,"",s.artist.isEmpty()?"缺少歌手":"暂无歌词",0);
+            display(job,v,"",!prefs.getBoolean("online",false)?"在线匹配已关闭":"缺少歌手",0);
         });
     }
     static String enc(String s)throws Exception{return URLEncoder.encode(s,"UTF-8");}
     static String lyric(JSONObject obj){
-        for(String k:new String[]{"syncedLyrics","plainLyrics"})if(!obj.isNull(k)&&!obj.optString(k).isEmpty())return obj.optString(k);
+        for(String k:new String[]{"syncedLyrics","plainLyrics"})if(!obj.isNull(k)&&!obj.optString(k).trim().isEmpty())return obj.optString(k);
         return "";
     }
     static JSONArray find(String q)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL("https://lrclib.net/api/search?"+q).openConnection();
-        c.setRequestProperty("User-Agent","LumaDSD/0.7 (https://github.com/NNNNNNAAAAAA/LumaDSD)");
+        c.setRequestProperty("User-Agent","LumaDSD (https://github.com/NNNNNNAAAAAA/LumaDSD)");
         c.setConnectTimeout(5000);c.setReadTimeout(7000);c.setInstanceFollowRedirects(false);
         try(InputStream in=c.getInputStream();ByteArrayOutputStream data=new ByteArrayOutputStream()){
             byte[] buf=new byte[8192];int n;
@@ -151,6 +151,7 @@ final class Lyrics {
     }
     void save(Engine job,Song source,int v,String text,boolean manual){
         if(job.cancelled||job.item!=source||v!=version)return;
+        if(!manual&&!prefs.getBoolean("online",false))return;
         File f=cache(source);
         try{
             java.nio.file.Files.write(f.toPath(),text.getBytes(StandardCharsets.UTF_8));
@@ -158,38 +159,51 @@ final class Lyrics {
         }catch(IOException ignored){}
         display(job,v,text,manual?"手动匹配":"在线歌词",0);
     }
+    void automatic(Engine job,Song s,int v)throws Exception{
+        LyricMatch match=new LyricMatch(s.title,s.artist,job.duration);
+        for(int pass=0;pass<(match.canRetry()?2:1);pass++){
+            if(job.cancelled||job.item!=s||v!=version||!prefs.getBoolean("online",false))return;
+            JSONArray results=find("track_name="+enc(pass==0?match.title:match.base)+
+                "&artist_name="+enc(pass==0?match.artist:match.lead));
+            int best=-1;
+            String chosen="";
+            for(int i=0;i<results.length();i++){
+                JSONObject obj=results.getJSONObject(i);
+                String text=lyric(obj);
+                if(text.isEmpty())continue;
+                int score=match.score(obj.optString("trackName"),obj.optString("artistName"),
+                    obj.optInt("duration"),text.equals(obj.optString("syncedLyrics")));
+                if(score>best){best=score;chosen=text;}
+            }
+            if(best>=0){save(job,s,v,chosen,false);return;}
+        }
+        display(job,v,"","未匹配到歌词",0);
+    }
     void search(Engine job,Song s,int v,String q){
         if(job.cancelled||job.item!=s||v!=version)return;
         try{
-            JSONArray results=find(q==null?"track_name="+enc(s.title)+"&artist_name="+enc(s.artist):"q="+enc(q));
+            if(q==null){automatic(job,s,v);return;}
+            JSONArray results=find("q="+enc(q));
             ArrayList<String> names=new ArrayList<>(),texts=new ArrayList<>();
+            HashSet<String> seen=new HashSet<>();
             for(int i=0;i<results.length();i++){
                 JSONObject obj=results.getJSONObject(i);
                 String text=lyric(obj);if(text.isEmpty())continue;
                 String artist=obj.optString("artistName"),title=obj.optString("trackName");
                 int sec=obj.optInt("duration");
-                if(q==null){
-                    if(!s.title.equalsIgnoreCase(title)||!s.artist.equalsIgnoreCase(artist))continue;
-                    if(job.duration>0&&Math.abs(job.duration/1000-sec)>4)continue;
-                    if(!obj.isNull("syncedLyrics")){save(job,s,v,text,false);return;}
-                }
-                names.add(title+" · "+artist+"  "+m.time(sec*1000L)+(obj.isNull("syncedLyrics")?" 纯文本":" 同步"));
+                if(!seen.add(LyricMatch.identity(title,artist,sec,text)))continue;
+                names.add(title+" · "+artist+"  "+m.time(sec*1000L)+(text.equals(obj.optString("syncedLyrics"))?" 同步":" 纯文本"));
                 texts.add(text);
             }
-            if(q==null){
-                if(!texts.isEmpty()){save(job,s,v,texts.get(0),false);return;}
-            }else{
-                m.post(job,()->{
-                    if(v!=version)return;
-                    m.shelf.select("选择歌词版本",names.toArray(new String[0]),i->
-                        m.extras.execute(()->save(job,s,v,texts.get(i),true)));
-                });
-                return;
-            }
+            m.post(job,()->{
+                if(v!=version)return;
+                m.shelf.select("选择歌词版本",names.toArray(new String[0]),i->
+                    m.extras.execute(()->save(job,s,v,texts.get(i),true)));
+            });
         }catch(Exception ex){
-            if(q!=null){m.post(job,()->{if(v==version)m.message("在线搜索失败，请检查网络");});return;}
+            if(q!=null)m.post(job,()->{if(v==version)m.message("在线搜索失败，请检查网络");});
+            else display(job,v,"","在线搜索失败",0);
         }
-        display(job,v,"","暂无歌词",0);
     }
     void toggleOnline(){
         if(prefs.getBoolean("online",false)){

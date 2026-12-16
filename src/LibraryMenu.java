@@ -12,6 +12,7 @@ final class LibraryMenu {
     final Main ui;
     final Catalog data;
     LibraryMenu(Main ui,Catalog data){this.ui=ui;this.data=data;}
+    void addSmb(){edit(null);}
 
     private void show(AlertDialog dlg){
         dlg.show();
@@ -121,6 +122,7 @@ final class LibraryMenu {
                 if(!unique(name,label,null))return;
                 create.dismiss();
                 data.addFolder(new Entry(null,label,"","","","",""),pin);
+                ui.sources.refresh();
                 ui.message("已添加到「"+label+"」");
             });
         });
@@ -133,6 +135,7 @@ final class LibraryMenu {
                 String label=pin.name;
                 for(int n=2;used(label,group.id,null);n++)label=pin.name+" ("+n+")";
                 data.addFolder(group,new Entry(null,label,pin.address,pin.user,pin.cipher,pin.root,pin.dir));
+                ui.sources.refresh();
                 ui.message("已添加到「"+group.name+"」");
             },null);
         }
@@ -165,6 +168,7 @@ final class LibraryMenu {
                 data.remove(item);
                 for(Entry entry:removed)ui.shelf.forget(entry);
                 if(active)ui.clearBrowser();
+                else ui.sources.refresh();
                 removed.stream().map(e->e.address).distinct().filter(a->a.startsWith("content://"))
                     .filter(a->data.entries.stream().noneMatch(e->e.address.equals(a))).forEach(a->{
                         try{ui.getContentResolver().releasePersistableUriPermission(Uri.parse(a),Intent.FLAG_GRANT_READ_URI_PERMISSION);}
@@ -195,7 +199,7 @@ final class LibraryMenu {
         if(open)ui.activate(after);
         else{
             if(active&&connectionChanged){data.select(null);ui.clearBrowser();}
-            else ui.showLibraryName();
+            else {ui.showLibraryName();ui.sources.refresh();}
             backToList(after);
         }
     }

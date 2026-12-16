@@ -8,7 +8,7 @@
         const data = options.data ?? options.body ?? (options.form && query(options.form))
         const body = typeof data === 'string' ? data : JSON.stringify(data)
         const reply = __http(JSON.stringify({
-            url, method: (options.method || 'GET').toUpperCase(), body,
+            url, method: (options.method || 'GET').toUpperCase(), body, headers:options.headers,
             form: !!options.form || /x-www-form-urlencoded/i.test(
                 options.headers?.['Content-Type'] || options.headers?.['content-type'] || '')
         }))
@@ -33,7 +33,21 @@
         if (id === 'qs' || id === 'querystring') return qs
         throw Error('Unsupported dependency')
     }
-    let init, handler
+    let init, handler, serving = false
+    // Some LX scripts defer registration. Run short startup callbacks on a microtask
+    // only, without giving the isolated VM a timer loop or background lifetime.
+    const startup = new Set()
+    let timerId = 0
+    globalThis.setTimeout = (fn, delay = 0, ...args) => {
+        if (typeof fn !== 'function' || !(delay >= 0 && delay <= 250) || init || timerId >= 4) return 0
+        const id = ++timerId
+        startup.add(id)
+        Promise.resolve().then(() => {
+            if (startup.delete(id) && handler && !init) fn(...args)
+        })
+        return id
+    }
+    globalThis.clearTimeout = id => startup.delete(id)
     globalThis.console = { log(){}, warn(){}, error(){}, info(){}, debug(){} }
     globalThis.lx = {
         EVENT_NAMES:{request:'request', inited:'inited', updateAlert:'updateAlert'},
@@ -41,9 +55,12 @@
         on(event, fn) { if (event === 'request') handler = fn },
         send(event, value) { if (event === 'inited') init = value },
         request(url, options, callback) {
+            // A completed registration does not need background update or telemetry calls.
+            const idle = !!init && !serving
             let cancelled = false
             Promise.resolve().then(() => {
                 if (cancelled) return
+                if (idle) { callback(Error('Idle request')); return }
                 let r
                 try { r = sendHttp({...options,url}) } catch(e) { callback(e); return }
                 callback(null, r, r.body)
@@ -66,7 +83,8 @@
         if (!Array.isArray(quality)) throw Error('Unsupported platform')
         if (input.quality && !quality.includes(input.quality)) return JSON.stringify({error:'quality'})
         const type = input.quality || ['flac24bit','flac','320k','128k'].find(q => quality.includes(q)) || null
-        const url = await handler({source, action:'musicUrl', info:{type,musicInfo}})
+        serving = true
+        const url = await handler({source, action:'musicUrl', info:{type,musicInfo:{...musicInfo,source}}})
         return JSON.stringify({url})
     }
     const search = typeof plugin?.search === 'function'

@@ -43,6 +43,10 @@ public class TvKeys extends Instrumentation {
         prefs.edit().clear().putBoolean("autoCheck",false).commit();
         Catalog c=new Catalog(prefs);
         c.save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        c.save(null,new Catalog.Entry("sub","专辑","local","","","Subfolder/","Subfolder/"),false);
+        host.getSharedPreferences("sources",0).edit().clear()
+            .putString("web-demo","测试服务").putString("kind.web-demo",MediaServer.JF)
+            .putString("web-hidden","停用").putBoolean("off.web-hidden",true).commit();
         File dir=new File(host.getExternalFilesDir(null),"Music");dir.mkdirs();
         for(int i=0;i<35;i++)new File(dir,"Track "+i+".flac").createNewFile();
         File album=new File(dir,"Subfolder");album.mkdirs();
@@ -135,6 +139,17 @@ public class TvKeys extends Instrumentation {
             down=KeyEvent.KEYCODE_DPAD_DOWN,up=KeyEvent.KEYCODE_DPAD_UP,back=KeyEvent.KEYCODE_BACK,
             ok=KeyEvent.KEYCODE_DPAD_CENTER;
         row(m.list,21);int initial=y(m.list);
+        key(right);until(()->m.sources.hasFocus(),"source strip");
+        key(back);same(m.list,21,initial);
+        key(right);key(right);key(ok);
+        until(()->!m.loading&&m.atRoot()&&m.list.getCount()==26&&"sub".equals(m.catalog.active.id),"saved folder");
+        ui(()->m.sources.focusTab());key(right);key(right);key(ok);
+        until(()->m.sources.online()&&m.sources.actions.getCount()==3,"inline server");
+        key(down);expect(m.sources.actions,"server actions");
+        key(right);until(()->m.sources.hasFocus(),"back to source strip");
+        key(left);key(left);key(left);key(ok);
+        until(()->!m.loading&&!m.sources.online()&&"qa".equals(m.catalog.active.id),"restore files");
+        row(m.list,21);initial=y(m.list);
         key(left);expect(m.play,"playback");screenshot("file-left");
         key(back);same(m.list,21,initial);
         key(back);expect(m.setting,"source");key(down);same(m.list,21,initial);
@@ -281,6 +296,38 @@ public class TvKeys extends Instrumentation {
                 check(stream.size==6&&stream.read(b,0,6)==6&&b[0]==97,"stream");
             }
         }
+        WebAudio.Session net=new WebAudio.Session();
+        java.util.concurrent.CompletableFuture<Boolean> prompt=new java.util.concurrent.CompletableFuture<>();
+        net.waiting(prompt);net.cancel();
+        check(Boolean.FALSE.equals(prompt.getNow(null)),"cancel domain dialog");
+        try{net.check();throw new AssertionError("cancel opening stream");}
+        catch(java.io.InterruptedIOException expected){}
+        okhttp3.Request.Builder rb=new okhttp3.Request.Builder().url("https://example.org/song.mp3");
+        WebAudio.requestHeaders(rb,new JSONObject().put("Cookie","test").put("Authorization","test")
+            .put("Host","other").put("Content-Type","text\r\nbad").put("X-Request-Key","demo"));
+        okhttp3.Request req=rb.build();
+        check(req.headers().size()==1&&"demo".equals(req.header("x-request-key")),"header limits");
+        for(String mode:new String[]{"range","fallback","changed","invalid"}){
+            okhttp3.OkHttpClient mock=WebAudio.client.newBuilder().addInterceptor(chain->{
+                okhttp3.Request r=chain.request();
+                String range=r.header("Range");
+                boolean first="bytes=0-".equals(range),fallback=mode.equals("fallback");
+                if(!fallback)check(first||"bytes=3-".equals(range)&&"\"a\"".equals(r.header("If-Match")),"range request");
+                String body=first||fallback?"abcdef":"def";
+                return new okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .message("test").code(fallback?(first?416:200):206)
+                    .header("Content-Range",first?"bytes 0-5/6":mode.equals("invalid")?"bytes 2-5/6":"bytes 3-5/6")
+                    .header("ETag",!first&&mode.equals("changed")?"\"b\"":"\"a\"")
+                    .body(okhttp3.ResponseBody.create(okhttp3.MediaType.parse("audio/mpeg"),body)).build();
+            }).build();
+            try(WebAudio stream=new WebAudio(mock,req,h->{})){
+                byte[] b=new byte[3];
+                if(mode.equals("fallback")){check(stream.size==-1&&stream.read(b,0,3)==3,"range fallback");continue;}
+                check(stream.size==6,"range size");
+                try{check(stream.read(b,3,3)==3&&b[0]=='d'&&mode.equals("range"),"seek validation");}
+                catch(ReadAhead.Permanent ex){check(mode.equals("changed")||mode.equals("invalid"),"range rejected");}
+            }
+        }
         log("Servers OK");
     }
     void plugins()throws Exception{
@@ -303,6 +350,15 @@ public class TvKeys extends Instrumentation {
         resolve.put("item",SourceFormat.lx("tx",new JSONObject().put("songmid","test"))).remove("quality");
         check(PluginService.run(c,lx,resolve,x->x.contains("test")?"{\"url\":\"https://example.org/a\"}":null)
             .getString("url").endsWith("=flac"),"LX resolution");
+        java.util.concurrent.atomic.AtomicInteger hits=new java.util.concurrent.atomic.AtomicInteger();
+        String idle=lx+";request('https://example.org/idle',{},()=>{})";
+        PluginService.run(c,idle,resolve,x->{hits.incrementAndGet();return "{\"url\":\"https://example.org/a\"}";});
+        check(hits.get()==1,"skip idle LX requests");
+        String deferred="lx.on('request',e=>'https://example.org/'+e.info.musicInfo.source);"+
+            "clearTimeout(setTimeout(()=>lx.send('inited',{}),10));"+
+            "setTimeout(()=>lx.send('inited',{sources:{tx:{actions:['musicUrl'],qualitys:['128k']}}}),100)";
+        check(PluginService.run(c,deferred,init,x->null).getJSONObject("sources").has("tx"),"deferred init");
+        check(PluginService.run(c,deferred,resolve,x->null).getString("url").endsWith("/tx"),"manual platform");
         check(SourceFormat.parse("#EXTM3U\n#EXTINF:-1,Demo\nhttps://example.org/music")
             .getJSONArray("tracks").getJSONObject(0).getString("title").equals("Demo"),"M3U");
         check(SourceFormat.parse("{\"name\":\"List\",\"tracks\":[{\"title\":\"A\",\"url\":\"https://example.org/a\"}]}")

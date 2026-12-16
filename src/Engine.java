@@ -59,9 +59,10 @@ final class Engine implements Runnable {
         if(resume>0||item.from>0)request.set(item.from+resume);
         gate.countDown();
     }
+    private final WebAudio.Session network=new WebAudio.Session();
     void cancel(){
         cancelled=true;gate.countDown();
-        if(src!=null&&src.web!=null)src.web.cancel();
+        network.cancel();
         ReadAhead a=ahead;
         if(a!=null)a.close();
     }
@@ -473,7 +474,7 @@ final class Engine implements Runnable {
         if(cancelled){releasePrior(false);return;}
         String diagnostics="";
         try{
-            src=library.new Input(path,true);
+            src=library.new Input(path,true,network);
             if(src.size<0){request.set(-1);startPosition=0;}
             String result=stream(src.size,false);
             if(error==null&&!boundary){

@@ -46,7 +46,7 @@ final class TvNavigation {
     private CollectionPage collection(){return !lyrics()&&m.shelf.browsing()?m.shelf.page:null;}
     private ListView rightList(){
         CollectionPage p=collection();
-        return lyrics()?m.lyrics.list:p==null?m.list:p.list;
+        return lyrics()?m.lyrics.list:p==null?m.sources.list():p.list;
     }
     // A background index refresh rebuilds the rows. Keep a key, not an album's action and track list.
     private Object item(ListView list,int pos){
@@ -59,7 +59,7 @@ final class TvNavigation {
         shortcut=null;savedList=null;savedItem=null;
     }
     boolean canFocusFiles(){
-        return !lyrics()&&!m.shelf.browsing()&&!m.playerPanel.hasFocus()&&shortcut==null;
+        return !lyrics()&&!m.shelf.browsing()&&!m.playerPanel.hasFocus()&&!m.sources.hasFocus()&&shortcut==null;
     }
     private void remember(){
         ListView list=rightList();
@@ -98,6 +98,7 @@ final class TvNavigation {
     }
     boolean back(){
         if(m.playerPanel.hasFocus())return restore();
+        if(m.sources.hasFocus()&&!m.sources.online())return restore();
         CollectionPage p=collection();
         if(p==null)return !lyrics()&&m.list.hasFocus()&&m.atRoot()&&menu(null);
         if(!p.atRoot())return false;
@@ -117,7 +118,13 @@ final class TvNavigation {
         View focus=m.getCurrentFocus();
         CollectionPage p=collection();
         boolean moved=false;
-        if(key==KeyEvent.KEYCODE_DPAD_LEFT&&rightList().hasFocus()){
+        if(key==KeyEvent.KEYCODE_DPAD_RIGHT&&p==null&&!lyrics()&&rightList().hasFocus()){
+            remember();moved=m.sources.focusTab();
+        }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
+            moved=m.setting.requestFocus();
+        }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_DOWN&&m.sources.online()){
+            moved=restore();
+        }else if(key==KeyEvent.KEYCODE_DPAD_LEFT&&rightList().hasFocus()){
             remember();
             moved=m.play.requestFocus();
         }else if(key==KeyEvent.KEYCODE_DPAD_UP&&focus==m.play){
@@ -158,7 +165,8 @@ final class TvNavigation {
         else if(header.hasFocus())text="顶部菜单    ← → 选择    确认键打开"+(shortcut!=null?"    ↓ 回到原位置":"");
         else if(lyrics())text=m.lyrics.list.hasFocus()?"歌词    ← 播放控制    确认键跳转    返回键回到列表":
             "歌词    ← → 选择    返回键回到列表";
-        else if(p==null)text="← 播放控制    确认键打开或播放    "+(m.atRoot()?"返回键到顶部菜单":"返回键上一级    ← ↑ ↑ 顶部菜单");
+        else if(m.sources.hasFocus())text="← → 选择音源    确认键切换    ↓ 浏览    ↑ 顶部菜单";
+        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"返回键回到目录":m.atRoot()?"返回键到顶部菜单":"返回键上一级    ← ↑ ↑ 顶部菜单");
         else if(p.strip.hasFocus()&&p.atRoot())text="曲库分类    ← → 选择    确认键切换    "+
             (shortcut!=null?"↓ 回到原位置    ":"")+"返回键到顶部菜单";
         else if(p.search.hasFocus())text="搜索    确认键输入    返回键关闭输入";

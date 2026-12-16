@@ -2,6 +2,7 @@ package net.lumadsd.tv;
 
 import okhttp3.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
 import java.io.*;
 import java.net.*;
 import java.util.*;
@@ -31,7 +32,32 @@ final class WebAudio implements ReadAhead.Source {
         }
     }
     interface Access { void allow(String host)throws IOException; }
-    interface Provider { WebAudio open(String path)throws Exception; }
+    interface Provider { WebAudio open(String path,Session session)throws Exception; }
+    // Exists before the first script call, including while Input is still opening.
+    static final class Session {
+        private volatile boolean cancelled;
+        private volatile Call pending;
+        private volatile CompletableFuture<Boolean> prompt;
+        void check()throws InterruptedIOException{
+            if(cancelled)throw new InterruptedIOException();
+        }
+        void waiting(CompletableFuture<Boolean> answer){
+            prompt=answer;
+            if(cancelled)answer.complete(false);
+        }
+        Response execute(Call call)throws IOException{
+            pending=call;
+            check();
+            return call.execute();
+        }
+        void cancel(){
+            cancelled=true;
+            CompletableFuture<Boolean> answer=prompt;
+            if(answer!=null)answer.complete(false);
+            Call c=pending;
+            if(c!=null)c.cancel();
+        }
+    }
     static boolean external(InetAddress addr){
         if(addr.isLoopbackAddress()||addr.isSiteLocalAddress()||addr.isLinkLocalAddress()||
                 addr.isAnyLocalAddress()||addr.isMulticastAddress())return false;
@@ -65,10 +91,26 @@ final class WebAudio implements ReadAhead.Source {
         }
         return out.toByteArray();
     }
+    static void requestHeaders(Request.Builder b,JSONObject headers){
+        if(headers==null)return;
+        // Never forward cookies, authorization, proxy, origin or routing headers.
+        for(Iterator<String> it=headers.keys();it.hasNext();){
+            String key=it.next();
+            if(!key.equalsIgnoreCase("Accept")&&!key.equalsIgnoreCase("Content-Type")&&
+                    !key.equalsIgnoreCase("X-Request-Key"))continue;
+            Object value=headers.opt(key);
+            if(value instanceof String&&((String)value).matches("[ -~]{1,512}"))b.header(key,(String)value);
+        }
+    }
     static String request(JSONObject o,Access access,int max)throws Exception{
+        return request(o,access,max,new Session());
+    }
+    static String request(JSONObject o,Access access,int max,Session network)throws Exception{
+        network.check();
         HttpUrl target=url(o.getString("url"));
         access.allow(target.host());
         Request.Builder b=new Request.Builder().url(target);
+        requestHeaders(b,o.optJSONObject("headers"));
         String method=o.optString("method","GET");
         if(method.equals("POST")){
             String type=o.optBoolean("form")?"application/x-www-form-urlencoded":"application/json";
@@ -76,8 +118,8 @@ final class WebAudio implements ReadAhead.Source {
         }else if(!method.equals("GET"))throw new IOException();
         Call call=client.newCall(b.build());
         call.timeout().timeout(12,TimeUnit.SECONDS);
-        try(Response r=call.execute()){
-            if(r.code()!=200||r.body()==null)throw new IOException();
+        try(Response r=network.execute(call)){
+            if(r.code()!=200||r.body()==null)throw new Problem("音源接口响应异常 ("+r.code()+")");
             return new String(read(r.body().byteStream(),max),StandardCharsets.UTF_8);
         }
     }
@@ -89,8 +131,7 @@ final class WebAudio implements ReadAhead.Source {
     private InputStream in;
     private long position;
     private String etag;
-    private volatile Call pending;
-    private volatile boolean cancelled;
+    private final Session network;
     long size=-1;
     static String unsupported(String link){
         HttpUrl u;
@@ -98,6 +139,10 @@ final class WebAudio implements ReadAhead.Source {
         return u.encodedPath().toLowerCase(Locale.ROOT).endsWith(".m3u8")?"暂不支持 HLS":"";
     }
     WebAudio(String address,Access allow)throws IOException{
+        this(address,allow,new Session());
+    }
+    WebAudio(String address,Access allow,Session network)throws IOException{
+        this.network=network;
         fixed=null;http=client;
         String reason=unsupported(address);
         if(!reason.isEmpty())throw new Problem(reason+"，请换用 HTTPS 音频直链");
@@ -105,21 +150,26 @@ final class WebAudio implements ReadAhead.Source {
         access=allow;connect(0,true);
     }
     WebAudio(OkHttpClient http,Request req,Access allow)throws IOException{
+        this(http,req,allow,new Session());
+    }
+    WebAudio(OkHttpClient http,Request req,Access allow,Session network)throws IOException{
+        this.network=network;
         this.http=http;fixed=req;target=req.url();access=allow;
         if(!target.isHttps()||http.followRedirects())throw new IOException();
         connect(0,true);
     }
     private void connect(long at,boolean first)throws IOException{
         close();
+        boolean probe=first;
         for(int hops=0;hops<=3;hops++){
-            if(cancelled)throw new InterruptedIOException();
+            network.check();
             access.allow(target.host());
             Request.Builder b=(fixed==null?new Request.Builder().url(target):fixed.newBuilder()).header("Accept-Encoding","identity");
-            if(at>0)b.header("Range","bytes="+at+"-");
+            boolean range=at>0||probe&&target.encodedPath().toLowerCase(Locale.ROOT)
+                .matches(".*\\.(mp3|flac|mp4|m4a|aac|ogg|opus|wav|dsf|dff|tak|ape)");
+            if(range)b.header("Range","bytes="+at+"-");
             if(etag!=null)b.header("If-Match",etag);
-            pending=http.newCall(b.build());
-            if(cancelled)throw new InterruptedIOException();
-            Response r=pending.execute();
+            Response r=network.execute(http.newCall(b.build()));
             try{
                 if(r.isRedirect()){
                     if(fixed!=null)throw new IOException();
@@ -127,28 +177,38 @@ final class WebAudio implements ReadAhead.Source {
                     if(next==null)throw new IOException();
                     target=url(next.toString());continue;
                 }
+                if(probe&&range&&r.code()==416){probe=false;hops--;continue;}
+                if(r.code()==412)throw new ReadAhead.Permanent("在线音频已更改，请重新播放");
                 if(!r.isSuccessful()){
                     if(r.code()>=400&&r.code()<500)throw new ReadAhead.Permanent(status(r.code()),r.code()==416);
                     throw new Problem(status(r.code()));
                 }
                 if(r.body()==null)throw new IOException();
                 long length=r.body().contentLength();
+                String value=r.header("ETag");
+                if(first&&value!=null&&value.startsWith("\""))etag=value;
+                if(etag!=null&&value!=null&&!etag.equals(value))
+                    throw new ReadAhead.Permanent("在线音频已更改，请重新播放");
                 if(at==0&&r.code()==200){
-                    if(!first&&length!=size)throw new IOException();
-                    if(first){
-                        if(length>0&&"bytes".equalsIgnoreCase(r.header("Accept-Ranges")))size=length;
-                        String value=r.header("ETag");
-                        if(value!=null&&value.startsWith("\""))etag=value;
+                    if(!first&&length!=size)throw new ReadAhead.Permanent("在线音频长度已更改，请重新播放");
+                    if(first&&length>0&&"bytes".equalsIgnoreCase(r.header("Accept-Ranges")))size=length;
+                }else{
+                    String span=r.header("Content-Range","");
+                    if(first&&range&&r.code()==206){
+                        try{size=Long.parseLong(span.substring(span.lastIndexOf('/')+1));}
+                        catch(NumberFormatException ignored){}
                     }
-                }else if(r.code()!=206||!r.header("Content-Range","").equals("bytes "+at+"-"+(size-1)+"/"+size))
-                    throw new IOException();
+                    if(r.code()!=206||size<=at||!span.equals("bytes "+at+"-"+(size-1)+"/"+size)
+                            ||length>=0&&length!=size-at)
+                        throw new ReadAhead.Permanent("服务器返回的音频范围不一致，请重新播放");
+                }
                 in=r.body().byteStream();position=at;response=r;return;
             }finally{if(r!=response)r.close();}
         }
         throw new IOException();
     }
     public int read(byte[] b,long at,int n)throws IOException{
-        if(cancelled)throw new InterruptedIOException();
+        network.check();
         if(position!=at||response==null)connect(at,false);
         int count=in.read(b,0,n);
         // Fill read-ahead blocks for files. Never wait for a whole block on live streams.
@@ -162,6 +222,6 @@ final class WebAudio implements ReadAhead.Source {
         return count;
     }
     public void reopen(){close();}
-    void cancel(){cancelled=true;Call c=pending;if(c!=null)c.cancel();}
+    void cancel(){network.cancel();}
     public void close(){if(response!=null)response.close();response=null;}
 }

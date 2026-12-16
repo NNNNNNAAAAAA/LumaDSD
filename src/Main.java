@@ -32,6 +32,7 @@ public class Main extends Activity {
     Library lib,queueLib;
     Catalog catalog;
     LibraryMenu libraries;
+    SourceStrip sources;
     Online online;
     String queueId;
     int route;
@@ -165,21 +166,18 @@ public class Main extends Activity {
             gap(options,7);add(options,button("音频链路",()->Route.menu(this)),0,-1,1);
         }
         libraryPanel=line(true);
-        LinearLayout right=filesPanel=line(true);right.setGravity(Gravity.TOP);
-        add(libraryPanel,right,-1,0,1);
-        if(PHONE){
-            add(body,libraryPanel,-1,0,1);
-            LinearLayout nav=line(false);add(right,nav,-1,44,0);
-            add(nav,button("上一级",()->{if(!atRoot())up();else connect();}),72,40,0);gap(nav,7);
-            add(nav,button("根目录",()->load("",null)),72,40,0);gap(nav,10);
-            add(nav,stamp,0,40,1);gap(right,10);
-        }else {add(body,libraryPanel,0,-1,1);add(body,lyrics.panel,0,-1,1);lyrics.panel.setVisibility(View.GONE);}
-        folder=text("音乐库",23,PAPER);folder.setTypeface(Typeface.DEFAULT_BOLD);folder.setEllipsize(TextUtils.TruncateAt.START);
-        if(PHONE)add(right,folder,-1,32,0);
-        else{
-            LinearLayout path=line(false);add(right,path,-1,36,0);
-            add(path,folder,0,-1,1);gap(path,12);add(path,button("根目录",()->load("",null)),78,34,0);
-        }
+        filesPanel=line(true);
+        if(PHONE)add(body,libraryPanel,-1,0,1);
+        else {add(body,libraryPanel,0,-1,1);add(body,lyrics.panel,0,-1,1);lyrics.panel.setVisibility(View.GONE);}
+        add(libraryPanel,filesPanel,-1,0,1);
+        LinearLayout right=line(true);right.setGravity(Gravity.TOP);
+        sources=new SourceStrip(this,filesPanel,right);
+        LinearLayout nav=line(false);add(right,nav,-1,PHONE?42:36,0);
+        add(nav,button("上一级",()->{if(!atRoot())up();else sources.focusTab();}),72,PHONE?40:34,0);gap(nav,7);
+        add(nav,button("根目录",()->load("",null)),72,PHONE?40:34,0);gap(nav,10);
+        folder=text("音乐库",PHONE?16:17,PAPER);folder.setTypeface(Typeface.DEFAULT_BOLD);
+        folder.setEllipsize(TextUtils.TruncateAt.START);add(nav,folder,0,-1,1);
+        gap(right,4);
         amount=text("添加网络共享开始播放",13,MUTED);add(right,amount,-1,27,0);gap(right,7);
         list=new ListView(this);list.setAdapter(rows);list.setDivider(new ColorDrawable(0x00000000));list.setDividerHeight(px(3));
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));list.setVerticalScrollBarEnabled(false);
@@ -217,7 +215,7 @@ public class Main extends Activity {
         stamp.setOnClickListener(v->connect());
         shelf.restore();
         if(catalog.active!=null)activate(catalog.active);
-        else {setting.requestFocus();connect();}
+        else {sources.refresh();setting.requestFocus();connect();}
     }
     void lyricSpace(boolean visible){
         if(!PHONE)return;
@@ -237,7 +235,7 @@ public class Main extends Activity {
             lyrics.panel.setVisibility(open?View.VISIBLE:View.GONE);
             if(open){lyrics.hold=1;if(!lyrics.list.requestFocus())lyrics.panel.requestFocus();}
             else if(shelf.browsing())shelf.page.focusList();
-            else list.requestFocus();
+            else sources.list().requestFocus();
             tv.update();
             return;
         }
@@ -337,6 +335,7 @@ public class Main extends Activity {
         sleeve.cover(null);syncPlayer();repaint();
     }
     void clearBrowser(){
+        sources.files();
         epoch++;loading=false;lib=null;dir="";current=null;entries.clear();rows.notifyDataSetChanged();
         expand(false);stamp.setText("音乐库");folder.setText("我的音乐库");amount.setText("选择或添加一个音乐库");
         setting.requestFocus();
@@ -344,6 +343,7 @@ public class Main extends Activity {
     void activate(Catalog.Entry item){
         shelf.dismissMenu();
         catalog.select(item);
+        sources.files();
         try{
             lib=queued(item)?queueLib:new Library(item.address,item.user,Library.crypt(item.cipher,false),local);
         }catch(Exception e){
@@ -378,7 +378,7 @@ public class Main extends Activity {
                         (entries.size()-tracks-files.cues.size())+" 个文件夹    /    "+tracks+" 首音乐"+(files.cues.isEmpty()?"":"  ·  "+files.cues.size()+" CUE"));
                     if(!root)entries.add(0,"../");
                     rows.notifyDataSetChanged();
-                    boolean focus=tv==null||tv.canFocusFiles();
+                    boolean focus=!sources.online()&&(tv==null||tv.canFocusFiles());
                     if(!entries.isEmpty()){
                         if(focus)list.requestFocus();
                         list.setSelection(select==null&&!root&&entries.size()>1?1:Math.max(0,entries.indexOf(select)));list.post(this::repaint);
@@ -392,7 +392,7 @@ public class Main extends Activity {
                     loading=false;
                     String why=origin.local()?"本地目录不可用，请检查授权":SmbIssue.of(e).browse(shares);
                     amount.setText("连接失败 · "+why);
-                    if(tv==null||tv.canFocusFiles())setting.requestFocus();
+                    if(!sources.online()&&(tv==null||tv.canFocusFiles()))setting.requestFocus();
                     if(!root){entries.add("../");rows.notifyDataSetChanged();}
                 });
             }
@@ -411,6 +411,7 @@ public class Main extends Activity {
         if(tv!=null&&tv.back())return;
         if((PHONE?playerPanel:lyrics.panel).getVisibility()==View.VISIBLE){expand(false);return;}
         if(shelf.browsing()){shelf.page.back();return;}
+        if(sources.online()){sources.files();if(tv!=null)sources.focusTab();return;}
         if(!atRoot()&&lib!=null){up();return;}
         if(SystemClock.elapsedRealtime()-lastBack<2200){finish();return;}
         lastBack=SystemClock.elapsedRealtime();message("再按一次返回退出");

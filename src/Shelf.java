@@ -117,7 +117,7 @@ final class Shelf {
         if(!browsing())return;
         if(page.inQueue())page.backFromQueue();
         page.hideSearch();page.setVisibility(View.GONE);m.filesPanel.setVisibility(View.VISIBLE);
-        if(!Main.PHONE)m.list.requestFocus();
+        if(!Main.PHONE)m.sources.list().requestFocus();
     }
     void changed(){if(browsing())page.refresh(false);}
     void timer(){

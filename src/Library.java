@@ -200,10 +200,13 @@ final class Library {
         final long size;
         Input(String path)throws Exception{this(path,false);}
         Input(String path,boolean playback)throws Exception{
+            this(path,playback,new WebAudio.Session());
+        }
+        Input(String path,boolean playback,WebAudio.Session network)throws Exception{
             this.path=path;
             if(online!=null){
                 if(!playback)throw new IOException();
-                web=online.open(path);size=web.size;
+                web=online.open(path,network);size=web.size;
             }else if(tree()){
                 Uri uri=DocumentsContract.buildDocumentUriUsingTree(Uri.parse(address),documentId(path));
                 ParcelFileDescriptor p=resolver.openFileDescriptor(uri,"r");

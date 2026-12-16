@@ -36,9 +36,15 @@ final class Online {
     private void post(Runnable action){m.runOnUiThread(()->{if(!closed&&!m.isFinishing())action.run();});}
     private interface Job{void run()throws Exception;}
     private void run(String error,Job job){
+        run(error,null,job);
+    }
+    private void run(String error,SourceStrip.Page page,Job job){
         worker.execute(()->{
             try{job.run();}
-            catch(Exception|StackOverflowError e){post(()->m.message(error));}
+            catch(Exception|StackOverflowError e){post(()->{
+                if(page==null)m.message(error);
+                else page.show(new String[]{error+" · 点此重试"},n->browse(page.id,page));
+            });}
         });
     }
     void labels(Map<String,String> labels){
@@ -61,10 +67,17 @@ final class Online {
         final String id,revision,name;
         final Set<String> added=new HashSet<>();
         final Set<String> denied=new HashSet<>();
+        final WebAudio.Session network;
+        volatile String problem;
         Grant(String id,String label){
+            this(id,label,new WebAudio.Session());
+        }
+        Grant(String id,String label,WebAudio.Session network){
+            this.network=network;
             this.id=id;name=label;revision=id==null?"":prefs.getString("rev."+id,"");
         }
         void check()throws IOException{
+            network.check();
             if(closed||Thread.currentThread().isInterrupted()||id!=null&&
                     (!enabled(id)||!revision.equals(prefs.getString("rev."+id,""))))throw new IOException();
         }
@@ -73,6 +86,7 @@ final class Online {
             if(added.contains(host)||(id!=null&&prefs.getStringSet("hosts."+id,Collections.emptySet()).contains(host)))return;
             if(denied.contains(host)||added.size()+denied.size()>=4)throw new IOException();
             CompletableFuture<Boolean> answer=new CompletableFuture<>();
+            network.waiting(answer);
             post(()->{
                 if(!m.resumed||answer.isDone()){answer.complete(false);return;}
                 AlertDialog dialog=new AlertDialog.Builder(m).setTitle("允许音源访问此域名？")
@@ -94,21 +108,29 @@ final class Online {
         }
         JSONObject call(JSONObject data,JSONObject args)throws Exception{
             check();
-            JSONObject result=PluginService.run(m,data.getString("script"),args.put("name",name),raw->{
-                try{return WebAudio.request(new JSONObject(raw),this,320*1024);}
-                catch(Exception|StackOverflowError ex){return null;}
-            });
-            check();return result;
+            problem=null;
+            try{
+                JSONObject result=PluginService.run(m,data.getString("script"),args.put("name",name),raw->{
+                    try{return WebAudio.request(new JSONObject(raw),this,320*1024,network);}
+                    catch(Exception ex){problem=WebAudio.failure(ex,false);return null;}
+                    catch(StackOverflowError ex){return null;}
+                });
+                check();return result;
+            }catch(IOException ex){
+                check();
+                if(problem!=null)throw new WebAudio.Problem(problem);
+                throw ex;
+            }
         }
     }
     Library library(String id){
         Library l=new Library("online","","",null);
-        l.online=path->{
-            Grant g=new Grant(id,prefs.getString(id,""));g.check();
+        l.online=(path,network)->{
+            Grant g=new Grant(id,prefs.getString(id,""),network);g.check();
             JSONObject data=read(id,""),item=read(id,path);
             if(MediaServer.supports(data.optString("kind"))){
                 MediaServer server=MediaServer.load(data);
-                return new WebAudio(MediaServer.client,server.audio(item.getString("id")),h->g.check());
+                return new WebAudio(MediaServer.client,server.audio(item.getString("id")),h->g.check(),network);
             }
             String link;
             if(data.has("script")){
@@ -124,11 +146,13 @@ final class Online {
                 if(!(result instanceof String))throw new IOException();
                 link=(String)result;
             }else link=item.getString("url");
-            return new WebAudio(link,g);
+            return new WebAudio(link,g,network);
         };
         return l;
     }
+    String name(String id){return prefs.getString(id,"");}
     void open(){
+        m.sources.refresh();
         LinearLayout box=m.line(true);
         box.setPadding(m.px(16),m.px(8),m.px(16),m.px(8));
         ScrollView scroll=new ScrollView(m);scroll.addView(box);
@@ -156,7 +180,7 @@ final class Online {
             m.gap(box,10);
             LinearLayout row=m.line(false);m.add(box,row,-1,58,0);
             TextView b=m.button(map.get(id)+"\n"+prefs.getString("kind."+id,"")+(enabled(id)?"":" · 已停用"),
-                ()->{d.dismiss();if(enabled(id))browse(id);else manage(id);});
+                ()->{d.dismiss();if(enabled(id))browse(id,null);else manage(id);});
             b.setSingleLine(false);b.setMaxLines(2);m.add(row,b,0,-1,1);m.gap(row,8);
             m.add(row,m.button("管理",()->{d.dismiss();manage(id);}),60,-1,0);
         }
@@ -383,8 +407,8 @@ final class Online {
             default:return "自定义";
         }
     }
-    private void musicFree(String id){
-        run("无法读取插件功能，请检查音源",()->{
+    private void musicFree(String id,SourceStrip.Page page){
+        run("无法读取插件功能，请检查音源",page,()->{
             Grant g=new Grant(id,prefs.getString(id,""));
             JSONObject data=read(id,""),caps=data.optJSONObject("caps");
             if(caps==null){
@@ -409,7 +433,8 @@ final class Online {
                     q->musicPage(id,"playlist",q,null,1,0)));
             }
             post(()->{
-                if(actions.size()==1)actions.get(0).run();
+                if(page!=null)page.show(names.toArray(new String[0]),n->actions.get(n).run());
+                else if(actions.size()==1)actions.get(0).run();
                 else m.shelf.select(g.name,names.toArray(new String[0]),n->actions.get(n).run());
             });
         });
@@ -440,26 +465,32 @@ final class Online {
                 ()->musicPage(id,op,query,entry,next==0?page+1:page,next):null);
         });
     }
-    private void browse(String id){
+    void browse(String id,SourceStrip.Page page){
         String kind=prefs.getString("kind."+id,"");
         if(MediaServer.supports(kind)){
-            m.shelf.select(prefs.getString(id,""),new String[]{"搜索歌曲","浏览歌曲","服务器歌单"},i->{
+            String[] options={"搜索歌曲","浏览歌曲","服务器歌单"};
+            java.util.function.IntConsumer action=i->{
                 if(i==0)m.shelf.input("搜索 · "+kind,"歌名或歌手",q->search(id,q,1));
                 else if(i==1)search(id,"",1);
                 else lists(id,"",1);
-            });
+            };
+            if(page!=null)page.show(options,action);
+            else m.shelf.select(name(id),options,action::accept);
             return;
         }
         if("MusicFree".equals(kind)){
-            musicFree(id);return;
+            musicFree(id,page);return;
         }
-        run("无法读取音源",()->{
+        run("无法读取音源",page,()->{
             JSONObject data=read(id,"");
-            if(data.has("tracks")){show(items(id,data.getJSONArray("tracks"),""),null);return;}
+            if(data.has("tracks")){show(items(id,data.getJSONArray("tracks"),""),null,page);return;}
             JSONObject sources=data.getJSONObject("sources");
             ArrayList<String> keys=new ArrayList<>();sources.keys().forEachRemaining(keys::add);
-            post(()->m.shelf.select("洛雪 · 选择平台",keys.stream().map(Online::platformName).toArray(String[]::new),
-                n->lx(id,keys.get(n))));
+            String[] platforms=keys.stream().map(Online::platformName).toArray(String[]::new);
+            post(()->{
+                if(page!=null)page.show(platforms,n->lx(id,keys.get(n)));
+                else m.shelf.select("洛雪 · 选择平台",platforms,n->lx(id,keys.get(n)));
+            });
         });
     }
     private void lx(String id,String key){
@@ -549,7 +580,11 @@ final class Online {
         return list;
     }
     private void show(ArrayList<Choice> list,Runnable next){
+        show(list,next,null);
+    }
+    private void show(ArrayList<Choice> list,Runnable next,SourceStrip.Page page){
         post(()->{
+            if(page!=null){page.show(list.stream().map(c->c.label).toArray(String[]::new),n->play(list,n));return;}
             if(list.isEmpty()){m.message("没有匹配曲目");return;}
             ArrayList<String> names=new ArrayList<>();
             for(Choice c:list)names.add(c.label+(c.alternatives.isEmpty()?"":" · "+(1+c.alternatives.size())+" 个版本"));

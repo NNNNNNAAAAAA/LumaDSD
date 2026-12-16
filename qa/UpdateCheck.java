@@ -39,6 +39,14 @@ public final class UpdateCheck extends Instrumentation {
             check(catalog.active.dir.equals("合辑/分组/")&&catalog.entries.get(0).dir.equals("收藏/"),"folder positions");
             check(!prefs.getString("catalog","").contains(check)&&Library.crypt(catalog.entries.get(0).cipher,false).equals(check),"encrypted marker");
             check(db.has(Index.FAV,second)&&!db.has(Index.FAV,third),"favorites isolation");
+            if(db.db().getVersion()>=3){
+                db.artist("demo","Demo",true);
+                try(Index again=new Index(c)){
+                    check("Demo".equals(again.artists().get("demo")),"artist persisted");
+                    again.artist("demo","Demo",false);
+                }
+                check(db.artists().isEmpty()&&db.has(Index.FAV,second),"independent favorites");
+            }
             check(db.list("p:夜曲").size()==2&&db.list("p:夜曲").get(1).key().equals(third.key()),"playlist order");
             check(db.list(Index.REC).size()==2&&db.list(Index.REC).get(0).key().equals(second.key()),"history");
             List<Song> q=db.list(Index.QUEUE);

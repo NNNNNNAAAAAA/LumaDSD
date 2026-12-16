@@ -168,12 +168,12 @@ final class TvNavigation {
         else if(lyrics())text=m.lyrics.list.hasFocus()?"歌词    ← 播放控制    确认键跳转    返回键回到列表":
             "歌词    ← → 选择    返回键回到列表";
         else if(m.sources.hasFocus())text="← → 选择音源    确认键切换    ↓ 浏览    ↑ 顶部菜单";
-        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.nested()?"返回键上一级":m.sources.online()?"返回键回到目录":m.atRoot()?"返回键到顶部菜单":"返回键上一级    ← ↑ ↑ 顶部菜单");
+        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"长按确认收藏    ":"")+(m.sources.nested()?"返回键上一级":m.sources.online()?"返回键回到目录":m.atRoot()?"返回键到顶部菜单":"返回键上一级    ← ↑ ↑ 顶部菜单");
         else if(p.strip.hasFocus()&&p.atRoot())text="曲库分类    ← → 选择    确认键切换    "+
             (shortcut!=null?"↓ 回到原位置    ":"")+"返回键到顶部菜单";
         else if(p.search.hasFocus())text="搜索    确认键输入    返回键关闭输入";
         else if(!p.list.hasFocus())text="方向键选择    确认键打开    返回键上一级";
-        else text="← 播放控制    "+(p.shown.isEmpty()?"确认键打开    ":"→ 歌曲选项    ")+(p.atRoot()?"返回键到分类    再按返回到顶部菜单":
+        else text="← 播放控制    "+(p.artistList()?"→ 收藏或取消收藏    ":p.shown.isEmpty()?"确认键打开    ":"→ 歌曲选项    ")+(p.atRoot()?"返回键到分类    再按返回到顶部菜单":
             "返回键上一级    ← ↑ ↑ 顶部菜单");
         m.hint.setText(text);m.hint.setTextColor(player?Main.PEACH:Main.MUTED);
     }

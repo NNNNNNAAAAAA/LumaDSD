@@ -56,9 +56,11 @@ final class SourceStrip extends HorizontalScrollView {
             home.start();
         }
         Page parent;
+        boolean fromLibrary;
         String title;
         String[] names;
-        IntConsumer select;
+        IntConsumer select,options;
+        int tracks;
         int position,offset;
         final WebAudio.Session network=new WebAudio.Session();
         boolean current(){return page==this&&(id.isEmpty()||m.online.enabled(id));}
@@ -72,33 +74,43 @@ final class SourceStrip extends HorizontalScrollView {
             return next;
         }
         void loading(){
-            actions.setAdapter(null);actions.setOnItemClickListener(null);
+            actions.setAdapter(null);actions.setOnItemClickListener(null);actions.setOnItemLongClickListener(null);
             heading.setText(title+"  ·  正在读取…");
-            back.setVisibility(parent==null?GONE:VISIBLE);
+            back.setVisibility(parent==null&&!fromLibrary?GONE:VISIBLE);
             if(m.tv!=null)m.tv.reset();
         }
         void show(String[] names,IntConsumer select){
+            show(names,select,0,null);
+        }
+        void show(String[] names,IntConsumer select,int tracks,IntConsumer options){
             if(!current())return;
+            this.tracks=tracks;this.options=options;
             this.names=names;this.select=select;
             if(title==null)title=m.online.name(id);
             render();
         }
         void render(){
-            boolean nested=parent!=null;
+            boolean nested=parent!=null||fromLibrary;
             back.setVisibility(nested?VISIBLE:GONE);
             heading.setText(title+(names.length==0?"  ·  暂无内容":""));
             actions.setAdapter(new ArrayAdapter<String>(m,android.R.layout.simple_list_item_1,names){
                 public View getView(int pos,View recycled,ViewGroup parent){
                     LinearLayout row=(LinearLayout)recycled;
                     if(row==null){
-                        row=m.line(true);row.setPadding(m.px(14),m.px(9),m.px(14),m.px(9));
+                        row=m.line(false);row.setPadding(m.px(14),m.px(5),m.px(5),m.px(5));
                         row.setMinimumHeight(m.px(49));row.setBackground(m.bg(0xff20303d,0));
                         TextView name=m.text("",16,Main.PAPER);name.setSingleLine(false);name.setMaxLines(2);
                         TextView sub=m.text("",13,Main.MUTED);sub.setPadding(0,m.px(2),0,0);
-                        m.add(row,name,-1,-2,0);m.add(row,sub,-1,-2,0);
+                        LinearLayout info=m.line(true);m.add(row,info,0,-2,1);
+                        m.add(info,name,-1,-2,0);m.add(info,sub,-1,-2,0);
+                        m.add(row,moreButton(m),44,44,0);
                     }
                     String[] parts=getItem(pos).split("\n",2);
-                    TextView name=(TextView)row.getChildAt(0),sub=(TextView)row.getChildAt(1);
+                    LinearLayout info=(LinearLayout)row.getChildAt(0);
+                    TextView name=(TextView)info.getChildAt(0),sub=(TextView)info.getChildAt(1);
+                    TextView more=(TextView)row.getChildAt(1);
+                    more.setVisibility(pos<tracks?VISIBLE:GONE);
+                    if(pos<tracks)bindMore(more,parts[0],()->{if(current())options.accept(pos);});
                     name.setText(parts[0]);
                     sub.setText(parts.length>1?parts[1]:"");
                     sub.setVisibility(sub.length()==0?GONE:VISIBLE);
@@ -108,13 +120,29 @@ final class SourceStrip extends HorizontalScrollView {
             actions.setOnItemClickListener((v,row,n,key)->{
                 if(current()&&n>=0&&n<names.length)select.accept(n);
             });
+            actions.setOnItemLongClickListener((v,row,n,key)->{
+                if(!current()||n<0||n>=tracks)return false;
+                options.accept(n);return true;
+            });
             if(!Main.PHONE&&nested&&actions.isShown()&&!m.playerPanel.hasFocus())actions.requestFocus();
             if(names.length>0)actions.setSelectionFromTop(position,offset);
             if(m.tv!=null)m.tv.update();
         }
     }
     boolean nested(){return page!=null&&page.parent!=null;}
+    static TextView moreButton(Main m){
+        TextView more=m.text("⋯",22,Main.MINT);
+        more.setGravity(Gravity.CENTER);more.setFocusable(false);
+        return more;
+    }
+    static void bindMore(TextView more,String title,Runnable action){
+        more.setContentDescription(title+" 的收藏选项");
+        more.setOnClickListener(v->action.run());
+    }
     boolean up(){
+        if(page!=null&&page.fromLibrary){
+            files();m.shelf.menu();return true;
+        }
         if(!nested())return false;
         page.network.cancel();page=page.parent;
         if(m.tv!=null)m.tv.reset();
@@ -135,6 +163,7 @@ final class SourceStrip extends HorizontalScrollView {
         if(page!=null)page.network.cancel();
         if(home!=null){home.cancel();home.hideKeyboard();web.removeView(home);home=null;}
         actions.setOnItemClickListener(null);
+        actions.setOnItemLongClickListener(null);
         toolbar.setVisibility(VISIBLE);back.setVisibility(GONE);
     }
     void open(String id){

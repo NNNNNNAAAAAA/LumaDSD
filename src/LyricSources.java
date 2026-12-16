@@ -18,7 +18,7 @@ final class LyricSources {
             return new LyricMatch(name,credits,ms,s->s);
         return new LyricMatch(name,credits,ms,LyricSources::simplify);
     }
-    private static synchronized String simplify(String value){
+    static synchronized String simplify(String value){
         if(value.codePoints().noneMatch(c->c>=0x3400&&c<=0x9fff))return value;
         if(android.os.Build.VERSION.SDK_INT>=29)try{
             return Chinese.FOLD.transliterate(value);
@@ -140,7 +140,7 @@ final class LyricSources {
         String get(String url)throws Exception{
             check();
             HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-            c.setRequestProperty("User-Agent","LumaDSD/0.9.12");
+            c.setRequestProperty("User-Agent","LumaDSD/0.9.13");
             c.setConnectTimeout(resolvingId?2500:4000);c.setReadTimeout(resolvingId?3000:5000);c.setInstanceFollowRedirects(false);
             try{
                 if(c.getResponseCode()!=200)throw new IOException();

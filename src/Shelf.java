@@ -133,27 +133,97 @@ final class Shelf {
         actions(m.queue.get(m.index),null);
     }
     void actions(Song s,String list){
+        actions(s,list,null);
+    }
+    // Unplayed web results must retain their playback descriptor only when saved.
+    void actions(Song s,String list,Consumer<Runnable> prepare){
         boolean fav=db.has(Index.FAV,s);
         boolean playing=m.song!=null&&m.song.item.key().equals(s.key());
-        ArrayList<String> labels=new ArrayList<>(Arrays.asList(fav?"取消收藏":"加入收藏","添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",s.id.equals(Index.OFF)?"移除离线副本":"下载到本机"));
-        if(Online.is(s.id))labels.set(3,"在线音源设置");
+        Map<String,String> credits=Artists.credits(s.artist);
+        Map<String,String> saved=db.artists();
+        ArrayList<String> labels=new ArrayList<>();
+        labels.add(fav?"取消收藏歌曲":"收藏歌曲");
+        if(credits.size()==1){
+            String key=credits.keySet().iterator().next();
+            labels.add((saved.containsKey(key)?"取消收藏艺术家":"收藏艺术家")+" · "+credits.get(key));
+        }else if(!credits.isEmpty())labels.add("收藏艺术家 · 选择歌手");
+        else if(!Online.is(s.id)&&!s.cue)labels.add("读取标签并收藏艺术家");
+        int extra=labels.size();
+        if(prepare==null)Collections.addAll(labels,"添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",
+            Online.is(s.id)?"在线音源设置":s.id.equals(Index.OFF)?"移除离线副本":"下载到本机");
         int tags=labels.size();
         if(s.mp3())labels.add("标签与乱码修复");
         if(list!=null)labels.add("从当前列表移除");
         select(s.title,labels.toArray(new String[0]),i->{
             if(s.mp3()&&i==tags){inspectTags(s);return;}
-            switch(i){
-                case 0:if(fav)db.unlink(Index.FAV,s);else db.add(Index.FAV,s);m.message(fav?"已取消收藏":"已收藏");changed();break;
-                case 1:playlists(s);break;
-                case 2:
+            if(i==0){
+                if(fav){db.unlink(Index.FAV,s);m.message("已取消收藏歌曲");favoritesChanged();}
+                else saveFavorite(s,prepare,null,null);
+                return;
+            }
+            if(i<extra){chooseArtist(s,credits,prepare,false);return;}
+            switch(i-extra){
+                case 0:playlists(s);break;
+                case 1:
                     if(!playing){m.play(new ArrayList<>(Collections.singletonList(s)),0);m.expand(true);}
                     else if(m.song!=null&&m.song.item.key().equals(s.key()))m.lyrics.settings();
                     else m.message("曲目已切换，请重新打开");
                     break;
-                case 3:if(Online.is(s.id))m.online.open();else if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
+                case 2:if(Online.is(s.id))m.online.open();else if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
                 default:if(list!=null){db.unlink(list,s);m.message("已移除");changed();}break;
             }
         });
+    }
+    private void saveFavorite(Song s,Consumer<Runnable> prepare,String key,String name){
+        Runnable task=()->{
+            if(obsolete.contains(s.id)||Online.is(s.id)&&!m.online.enabled(s.id)){
+                m.message("音乐源不可用");return;
+            }
+            if(key==null)db.add(Index.FAV,s);
+            else{db.put(s,0);db.artist(key,name,true);}
+            m.message(key==null?"已收藏歌曲":"已收藏艺术家 · "+name);
+            if(prepare!=null||browsing()&&page.inQueue())changed();else favoritesChanged();
+        };
+        if(prepare==null)task.run();else prepare.accept(task);
+    }
+    void toggleArtist(String key,String name){
+        boolean add=!db.artists().containsKey(key);
+        db.artist(key,name,add);
+        m.message((add?"已收藏艺术家 · ":"已取消收藏艺术家 · ")+name);favoritesChanged();
+    }
+    private void favoritesChanged(){
+        if(!browsing())return;
+        if(page.loading){changed();return;}
+        page.remember();
+        page.artists.saved.clear();page.artists.saved.putAll(db.artists());
+        page.favorites=db.favoriteKeys();
+        page.render(true);
+    }
+    private void chooseArtist(Song s,Map<String,String> credits,Consumer<Runnable> prepare,boolean showNames){
+        if(credits.isEmpty()){
+            Library lib=source(s.id);
+            if(lib==null){m.message("音乐源不可用");return;}
+            m.message("正在读取艺术家…");
+            m.extras.execute(()->{
+                Song copy=new Song(s.id,s.path);copy.art=s.art;copy.lrc=s.lrc;
+                Engine.probe(m,lib,copy);
+                Map<String,String> names=Artists.credits(copy.artist);
+                post(()->{
+                    if(names.isEmpty()){m.message("未读取到艺术家标签");return;}
+                    chooseArtist(copy,names,null,true);
+                });
+            });
+            return;
+        }
+        Map<String,String> saved=db.artists();
+        String[] keys=credits.keySet().toArray(new String[0]);
+        String[] choices=Arrays.stream(keys).map(k->(saved.containsKey(k)?"取消收藏 · ":"收藏 · ")+credits.get(k)).toArray(String[]::new);
+        IntConsumer choose=i->{
+            String key=keys[i],name=credits.get(key);
+            if(saved.containsKey(key))toggleArtist(key,name);else saveFavorite(s,prepare,key,name);
+        };
+        if(keys.length==1&&!showNames)choose.accept(0);
+        else select("选择艺术家",choices,choose);
     }
     private void inspectTags(Song selected){
         if(selected.repaired()){tagDialog(selected,selected,true);return;}

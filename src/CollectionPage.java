@@ -17,7 +17,9 @@ final class CollectionPage extends LinearLayout {
     final Main m;
     final Shelf shelf;
     final TextView[] tabs=new TextView[TABS.length];
-    final TextView shuffle,count,sort,back,scan,empty;
+    final TextView shuffle,count,sort,back,scan,empty,findArtist;
+    Artists artists=new Artists(Collections.emptyList(),new LinkedHashMap<>());
+    Set<String> favorites=Collections.emptySet();
     final ListView list;
     final Alphabet rail;
     final TextView az;
@@ -38,7 +40,8 @@ final class CollectionPage extends LinearLayout {
         final int type;
         final String title;
         ArrayList<Song> tracks;
-        String playlist,query="";
+        String playlist,artist,query="";
+        boolean savedOnly;
         int first,y,selection,selectionY,height;
         boolean orderChosen;
         State(int type,String title){this.type=type;this.title=title;}
@@ -47,6 +50,7 @@ final class CollectionPage extends LinearLayout {
         final String label,caption;
         final Song cover;
         final Runnable action;
+        String artist;
         Row(String name,String details,Song song,Runnable open){label=name;caption=details;cover=song;action=open;}
     }
     CollectionPage(Main m){
@@ -71,6 +75,8 @@ final class CollectionPage extends LinearLayout {
             m.add(toolbar,m.button("首字母",()->Alphabet.panel(this)),67,36,0);m.gap(toolbar,7);
         }
         scan=m.button("扫描",()->{hideSearch();shelf.scanMenu();});m.add(toolbar,scan,53,36,0);
+        findArtist=m.button("在线搜索",()->{hideSearch();m.online.findArtist(state.title);});
+        m.add(toolbar,findArtist,78,36,0);findArtist.setVisibility(GONE);
         strip=m.line(false);m.add(this,strip,-1,47,0);
         for(int i=0;i<tabs.length;i++){
             int tab=i;
@@ -80,6 +86,9 @@ final class CollectionPage extends LinearLayout {
         }
         LinearLayout actions=m.line(false);m.add(this,actions,-1,42,0);
         shuffle=m.button("▷ 随机播放",()->{
+            if(artistList()){
+                state.savedOnly=!state.savedOnly;render(false);return;
+            }
             if(shown.isEmpty())return;
             ArrayList<Song> copy=new ArrayList<>(shown);Collections.shuffle(copy);hideSearch();m.play(copy,0);
         });
@@ -120,7 +129,7 @@ final class CollectionPage extends LinearLayout {
     }
     boolean atRoot(){return history.isEmpty()&&state.query.isEmpty()&&!inQueue();}
     TextView activeTab(){
-        int i=!state.query.isEmpty()?SONGS:history.isEmpty()?state.type:history.peekLast().type;
+        int i=!state.query.isEmpty()&&!scoped()?SONGS:history.isEmpty()?state.type:history.peekLast().type;
         return tabs[i>=0&&i<tabs.length?i:SONGS];
     }
     void styleTabs(){
@@ -216,8 +225,11 @@ final class CollectionPage extends LinearLayout {
             ArrayList<Song> data=shelf.db.query(Index.ORDER);
             Initials prepared=new Initials();
             for(Song song:data)prepared.prepare(song);
+            Artists grouped=new Artists(data,shelf.db.artists());
+            Set<String> liked=shelf.db.favoriteKeys();
             shelf.post(()->{
                 if(request!=version)return;
+                artists=grouped;favorites=liked;
                 keys=prepared;all=data;loading=false;highlight();render(true);
                 if(focus&&isShown()&&!Main.PHONE&&initial==activeTab()&&initial.hasFocus())focusList();
             });
@@ -225,7 +237,7 @@ final class CollectionPage extends LinearLayout {
     }
     void sort(){
         if(inQueue()){locate();return;}
-        if(state.query.isEmpty()&&state.type!=SONGS&&state.type!=TRACKS){
+        if(artistList()||state.query.isEmpty()&&state.type!=SONGS&&state.type!=TRACKS){
             m.prefs.edit().putBoolean("reverseGroups",!m.prefs.getBoolean("reverseGroups",false)).apply();render(false);return;
         }
         shelf.select("排序方式",SORT,i->{state.orderChosen=true;m.prefs.edit().putInt("songSort",i).apply();render(false);});
@@ -237,7 +249,10 @@ final class CollectionPage extends LinearLayout {
     void playlist(String title,String key){openTracks(title,null,key);}
     void option(String title,String detail,Runnable action){rows.add(new Row(title,detail,null,action));}
     void more(){
-        option("收藏","喜欢的歌曲",()->playlist("收藏",Index.FAV));
+        option("收藏的歌曲",favorites.size()+" 首",()->playlist("收藏的歌曲",Index.FAV));
+        option("收藏的艺术家",artists.saved.size()+" 位",()->{
+            State target=new State(ARTISTS,"艺术家");target.savedOnly=true;push(target);
+        });
         option("我的歌单","自定义列表",()->push(new State(PLAYLISTS,"我的歌单")));
         option("最近播放","最近 100 首",()->playlist("最近播放",Index.REC));
         option("离线下载",shelf.saving.isEmpty()?"本机副本":shelf.saving,()->{if(shelf.saving.isEmpty())downloads();else shelf.offline();});
@@ -246,6 +261,7 @@ final class CollectionPage extends LinearLayout {
     }
     ArrayList<Song> tracks(){
         if(state.type!=TRACKS)return all;
+        if(state.artist!=null)return artists.groups.getOrDefault(state.artist,new ArrayList<>());
         if(Index.OFF.equals(state.playlist)){
             ArrayList<Song> local=new ArrayList<>();for(Song s:all)if(s.id.equals(Index.OFF))local.add(s);return local;
         }
@@ -260,22 +276,27 @@ final class CollectionPage extends LinearLayout {
             default:return s.title;
         }
     }
+    boolean artistList(){return state.type==ARTISTS;}
+    boolean scoped(){return artistList()||state.artist!=null||Index.FAV.equals(state.playlist);}
     void render(boolean restore){
         styleTabs();rows.clear();shown.clear();
         if(!restore&&m.tv!=null)m.tv.reset();
         strip.setVisibility(inQueue()?GONE:VISIBLE);
-        scan.setVisibility(inQueue()?GONE:VISIBLE);
-        search.setHint(inQueue()?"队列 / 拼音首字母":"歌名 / 歌手 / 拼音首字母");
+        boolean artistPage=state.artist!=null&&!state.artist.isEmpty();
+        scan.setVisibility(inQueue()||artistPage?GONE:VISIBLE);
+        findArtist.setVisibility(artistPage?VISIBLE:GONE);
+        search.setHint(inQueue()?"队列 / 拼音首字母":artistList()?"艺术家 / 拼音首字母":"歌名 / 歌手 / 拼音首字母");
         back.setText(history.isEmpty()&&state.query.isEmpty()?"‹ 文件":"‹ 返回");
         boolean find=!state.query.isEmpty();
-        boolean music=find||state.type==SONGS||state.type==TRACKS||inQueue();
-        shuffle.setVisibility(music&&!inQueue()?VISIBLE:GONE);
+        boolean music=!artistList()&&(find||state.type==SONGS||state.type==TRACKS||inQueue());
+        shuffle.setVisibility(artistList()||music&&!inQueue()?VISIBLE:GONE);
+        shuffle.setText(artistList()?(state.savedOnly?"全部艺术家":"★ 只看收藏"):"▷ 随机播放");
         sort.setVisibility(state.type==MORE&&!find||state.type==PLAYLISTS&&!find?GONE:VISIBLE);
         int mode=m.prefs.getInt("songSort",0);
         sort.setText(music?SORT[mode]+" ↕":"名称 ↕");
         if(music){
             Initials.Query needle=find?new Initials.Query(state.query):null;
-            for(Song s:inQueue()?m.queue:find?all:tracks()){
+            for(Song s:inQueue()?m.queue:find&&!scoped()?all:tracks()){
                 if(find&&!keys.matches(s,needle))continue;
                 shown.add(s);
             }
@@ -285,19 +306,24 @@ final class CollectionPage extends LinearLayout {
             }else sort.setText("排序 ↕");
             for(Song s:shown){
                 String artist=s.artist.isEmpty()?"未知艺术家":s.artist;
-                rows.add(new Row(s.title,artist+(s.album.isEmpty()?"":"  ·  "+s.album),s,null));
+                String origin=scoped()?labels.getOrDefault(s.id,""):"";
+                rows.add(new Row(s.title,artist+(origin.isEmpty()?"":"  ·  "+origin)+(s.album.isEmpty()?"":"  ·  "+s.album),s,null));
             }
-        }else if(state.type==MORE)more();
+        }else if(artistList())artistRows();
+        else if(state.type==MORE)more();
         else if(state.type==PLAYLISTS){
             for(String key:shelf.db.words("SELECT DISTINCT name FROM lists WHERE name LIKE 'p:%' ORDER BY name")){
                 String title=key.substring(2);
                 option(title,"歌单",()->playlist(title,key));
             }
         }else groups();
-        String prefix=inQueue()?"播放队列  ·  ":history.isEmpty()||find?"":state.title+"  ·  ";
+        String prefix=inQueue()?"播放队列  ·  ":artistList()&&state.savedOnly?"已收藏  ·  ":history.isEmpty()||find?"":state.title+"  ·  ";
         count.setText(prefix+(music?"共 "+rows.size()+" 首":rows.size()+" 项"));
-        shuffle.setEnabled(!shown.isEmpty());shuffle.setAlpha(shown.isEmpty()?.45f:1f);
-        empty.setText(loading?"正在读取曲库…":find?"没有匹配的歌曲":state.type==PLAYLISTS?"在歌曲右侧点「⋯」添加到新歌单":
+        shuffle.setEnabled(artistList()||!shown.isEmpty());shuffle.setAlpha(shuffle.isEnabled()?1f:.45f);
+        empty.setText(loading?"正在读取曲库…":find?artistList()?"没有匹配的艺术家":"没有匹配的歌曲":
+            artistList()&&state.savedOnly?"还没有收藏艺术家\n\n"+(Main.PHONE?"在艺术家列表点 ☆":"在艺术家列表按右键收藏"):
+            artistPage?"曲库暂无此人的歌曲，点「在线搜索」查找":
+            Index.FAV.equals(state.playlist)?"在歌曲选项中选择「收藏歌曲」":state.type==PLAYLISTS?"在歌曲右侧点「⋯」添加到新歌单":
             all.isEmpty()?"曲库还没有歌曲\n\n点右上角「扫描」选择音乐库":"这里还没有歌曲");
         if(rail!=null){
             boolean indexed=music?!inQueue()&&(find||state.type==SONGS||state.orderChosen):state.type!=MORE&&state.type!=PLAYLISTS;
@@ -311,6 +337,21 @@ final class CollectionPage extends LinearLayout {
         }
         if(m.tv!=null)m.tv.update();
     }
+    void artistRows(){
+        Initials.Query needle=state.query.isEmpty()?null:new Initials.Query(state.query);
+        Map<String,String> names=state.savedOnly?artists.saved:artists.names;
+        for(Map.Entry<String,String> e:names.entrySet()){
+            String key=e.getKey(),name=e.getValue();
+            if(needle!=null&&!keys.get(name).matches(needle)&&!keys.get(key).matches(needle))continue;
+            List<Song> group=artists.groups.get(key);
+            Row row=new Row(name,group==null?"在线搜索":group.size()+" 首",group==null?null:group.get(0),()->{
+                State detail=new State(TRACKS,name);detail.artist=key;push(detail);
+            });
+            if(!key.isEmpty())row.artist=key;
+            rows.add(row);
+        }
+        sortGroups();
+    }
     void groups(){
         Map<String,ArrayList<Song>> by=new LinkedHashMap<>();
         for(Song s:all){
@@ -318,7 +359,6 @@ final class CollectionPage extends LinearLayout {
             switch(state.type){
                 case FOLDERS:key=s.id+"|"+s.dir();break;
                 case ALBUMS:key=s.album;break;
-                case ARTISTS:key=s.artist;break;
                 case GENRES:key=s.genre;break;
                 default:key=owners.getOrDefault(s.id,s.id);
             }
@@ -339,11 +379,17 @@ final class CollectionPage extends LinearLayout {
             String title=name;
             rows.add(new Row(name,description,first,()->openTracks(title,group,null)));
         }
+        sortGroups();
+    }
+    void sortGroups(){
         rows.sort(Comparator.comparing(r->keys.get(r.label).sort));
         if(m.prefs.getBoolean("reverseGroups",false))Collections.reverse(rows);
     }
     boolean options(int i){
-        if(i<0||i>=rows.size()||rows.get(i).action!=null)return false;
+        if(i<0||i>=rows.size())return false;
+        Row row=rows.get(i);
+        if(row.artist!=null){shelf.toggleArtist(row.artist,row.label);return true;}
+        if(row.action!=null)return false;
         String listName=state.query.isEmpty()&&!Index.OFF.equals(state.playlist)&&!Index.FAV.equals(state.playlist)?state.playlist:null;
         shelf.actions(rows.get(i).cover,listName);return true;
     }
@@ -381,10 +427,12 @@ final class CollectionPage extends LinearLayout {
             Row r=rows.get(pos);Song s=r.cover;
             title.setText(r.label);sub.setText(r.caption);
             boolean track=r.action==null;
-            more.setText(track?"⋯":"›");more.setClickable(track);
-            more.setContentDescription(track?r.label+" 的歌曲选项":null);
+            boolean performer=r.artist!=null,star=performer&&artists.saved.containsKey(r.artist);
+            more.setText(performer?star?"★":"☆":track?"⋯":"›");more.setClickable(track||performer);
+            more.setTextColor(star?Main.PEACH:Main.MUTED);
+            more.setContentDescription(performer?(star?"取消收藏":"收藏")+r.label:track?r.label+" 的歌曲选项":null);
             badge.setVisibility(track?VISIBLE:GONE);
-            if(track)badge.setText((s.cue?"CUE · ":"")+s.format());
+            if(track)badge.setText((favorites.contains(s.key())?"★ ":"")+(s.cue?"CUE · ":"")+(Online.is(s.id)?"在线":s.format()));
             sub.setPadding(track?m.px(6):0,0,0,0);
             shelf.thumbs.bind(image,s,s==null?r.label:s.album.isEmpty()?s.title:s.album);
             style(pos);

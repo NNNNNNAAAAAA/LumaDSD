@@ -9,7 +9,7 @@ final class Index extends SQLiteOpenHelper {
     static final String OFF="offline",FAV="@fav",REC="@recent",QUEUE="@queue";
     private final SharedPreferences prefs;
     Index(Context c){
-        super(c,"tracks.db",null,2);setWriteAheadLoggingEnabled(true);
+        super(c,"tracks.db",null,3);setWriteAheadLoggingEnabled(true);
         prefs=c.getSharedPreferences("library",Context.MODE_PRIVATE);
     }
     public void onCreate(SQLiteDatabase db){
@@ -18,12 +18,29 @@ final class Index extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX library ON music(lib)");
         db.execSQL("CREATE INDEX refs ON music(lib,path,cue)");
         db.execSQL("CREATE TABLE lists(name TEXT,k TEXT,PRIMARY KEY(name,k))");
+        createArtists(db);
     }
     public void onUpgrade(SQLiteDatabase d,int old,int now){
         if(old<2){
             d.execSQL("ALTER TABLE music ADD COLUMN fingerprint TEXT");
             d.execSQL("CREATE INDEX refs ON music(lib,path,cue)");
         }
+        if(old<3)createArtists(d);
+    }
+    private void createArtists(SQLiteDatabase d){
+        d.execSQL("CREATE TABLE artists(k TEXT PRIMARY KEY,name TEXT NOT NULL)");
+    }
+    Map<String,String> artists(){
+        Map<String,String> saved=new LinkedHashMap<>();
+        try(Cursor c=db().rawQuery("SELECT k,name FROM artists ORDER BY rowid DESC",null)){
+            while(c.moveToNext())saved.put(c.getString(0),c.getString(1));
+        }
+        return saved;
+    }
+    void artist(String key,String name,boolean save){
+        if(key.isEmpty()||name.trim().isEmpty())return;
+        if(save)db().execSQL("INSERT OR REPLACE INTO artists VALUES(?,?)",new Object[]{key,name});
+        else db().delete("artists","k=?",new String[]{key});
     }
     SQLiteDatabase db(){return getWritableDatabase();}
     boolean unchanged(Song s,long stamp,String fingerprint){
@@ -81,6 +98,9 @@ final class Index extends SQLiteOpenHelper {
         ArrayList<String> names=new ArrayList<>();
         try(Cursor c=db().rawQuery(sql,args)){while(c.moveToNext())names.add(c.getString(0));}
         return names.toArray(new String[0]);
+    }
+    Set<String> favoriteKeys(){
+        return new HashSet<>(Arrays.asList(words("SELECT k FROM lists WHERE name=?",FAV)));
     }
     void add(String list,Song s){
         put(s,0);link(list,s);

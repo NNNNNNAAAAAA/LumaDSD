@@ -538,7 +538,7 @@ final class Online {
                 ArrayList<Choice> choices=items(id,data.tracks,"");
                 ArrayList<Song> tracks=new ArrayList<>();
                 for(Choice c:choices)tracks.add(c.song);
-                post(()->home.result(session,tracks,data.more,n->play(choices,n)));
+                post(()->home.result(session,tracks,data.more,n->play(choices,n),n->options(choices.get(n))));
             }catch(Exception|StackOverflowError e){
                 String why=e instanceof WebAudio.Problem?e.getMessage():"无法读取曲目，请检查网络或切换平台";
                 post(()->home.failed(session,why));
@@ -557,6 +557,50 @@ final class Online {
         run("搜索失败，请检查连接、账号或音源授权",view,()->{
             JSONObject result=searchPage(id,q,page,view.network);
             show(items(id,result.getJSONArray("tracks"),""),result.optBoolean("more")?()->search(id,q,page+1,view):null,view);
+        });
+    }
+    void findArtist(String artist){
+        SourceStrip.Page view=m.sources.results("选择搜索来源 · "+artist);
+        view.fromLibrary=true;
+        Map<String,String> map=new TreeMap<>();labels(map);
+        run("无法读取音源",view,()->{
+            ArrayList<String> names=new ArrayList<>();
+            ArrayList<Runnable> actions=new ArrayList<>();
+            for(String id:map.keySet()){
+                if(isLx(id)){
+                    JSONObject available=read(id,"").optJSONObject("sources");
+                    for(String key:PlatformCatalog.PLATFORMS){
+                        if(available==null||!available.has(key))continue;
+                        names.add(map.get(id)+" · "+platformName(key));
+                        actions.add(()->artistPage(id,key,artist,1,view));
+                    }
+                }else if(searchable(id)){
+                    names.add(map.get(id));
+                    actions.add(()->{
+                        if("歌单".equals(prefs.getString("kind."+id,"")))artistPage(id,null,artist,1,view);
+                        else search(id,artist,1,view);
+                    });
+                }
+            }
+            post(()->{
+                if(names.isEmpty())view.show(new String[]{"暂无可搜索的音源 · 添加音源"},n->open());
+                else view.show(names.toArray(new String[0]),n->actions.get(n).run());
+            });
+        });
+    }
+    private void artistPage(String id,String key,String artist,int number,SourceStrip.Page parent){
+        SourceStrip.Page view=parent.child(artist+" · "+name(id));
+        run("搜索失败，请检查音源",view,()->{
+            Grant grant=new Grant(id,name(id),view.network);grant.check();
+            if(key==null){
+                ArrayList<Choice> songs=items(id,read(id,"").getJSONArray("tracks"),"");
+                Set<String> target=Artists.credits(artist).keySet();
+                songs.removeIf(c->Collections.disjoint(target,Artists.credits(c.song.artist).keySet()));
+                show(songs,null,view);return;
+            }
+            PlatformCatalog result=PlatformCatalog.fetch(key,false,artist,number,grant,view.network);
+            grant.check();
+            show(items(id,result.tracks,""),result.more?()->artistPage(id,key,artist,number+1,view):null,view);
         });
     }
     private void searchAll(Map<String,String> map,String q){
@@ -629,13 +673,30 @@ final class Online {
                     String[] versions=options.stream().map(c->prefs.getString(c.song.id,"")+" · "+
                         prefs.getString("kind."+c.song.id,"")+(c.song.album.isEmpty()?"":"\n"+c.song.album)).toArray(String[]::new);
                     page.child("选择来源 · "+selected.song.title).show(versions,i->{
-                        list.set(n,options.get(i));play(list,n);
-                    });
+                        ArrayList<Choice> queue=new ArrayList<>(list);
+                        queue.set(n,options.get(i));play(queue,n);
+                    },options.size(),i->favorite(options.get(i)));
                     return;
                 }
                 play(list,n);
-            });
+            },list.size(),n->options(list.get(n)));
         });
+    }
+    private void options(Choice c){
+        if(!c.alternatives.isEmpty()){
+            ArrayList<Choice> versions=new ArrayList<>(c.alternatives);
+            versions.add(0,c);
+            String[] labels=versions.stream().map(v->name(v.song.id)+" · "+v.song.album).toArray(String[]::new);
+            m.shelf.select("选择收藏版本",labels,i->favorite(versions.get(i)));
+        }else favorite(c);
+    }
+    private void favorite(Choice c){
+        Song song=c.song;
+        m.shelf.actions(song,null,done->run("无法保存在线曲目",()->{
+            if(!enabled(song.id)||!song.path.equals(SourceFormat.path(c.row)))throw new IOException();
+            save(song.id,song.path,c.row);
+            post(done);
+        }));
     }
     private void play(ArrayList<Choice> list,int n){
         if(!list.get(n).blocked.isEmpty()){m.message(list.get(n).blocked+"，请选择其他版本");return;}

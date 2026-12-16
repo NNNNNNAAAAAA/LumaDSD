@@ -99,7 +99,7 @@ final class LxHome extends LinearLayout {
     private void load(){
         hideKeyboard();cancel();
         tint(hot,query.isEmpty()&&!fresh);tint(newest,query.isEmpty()&&fresh);
-        list.setAdapter(null);list.setOnItemClickListener(null);
+        list.setAdapter(null);list.setOnItemClickListener(null);list.setOnItemLongClickListener(null);
         if(!PlatformCatalog.PLATFORMS.contains(key)){
             summary.setText("仅支持曲目 ID");
             notice("填写曲目 ID 或 musicInfo",()->m.online.manual(id,key));return;
@@ -122,7 +122,7 @@ final class LxHome extends LinearLayout {
         summary.setText("加载失败");
         notice(why+" · 点此重试",this::load);
     }
-    void result(WebAudio.Session session,List<Song> tracks,boolean more,IntConsumer select){
+    void result(WebAudio.Session session,List<Song> tracks,boolean more,IntConsumer select,IntConsumer options){
         if(pending!=session)return;
         boolean find=!query.isEmpty();
         summary.setText(find?"第 "+page+" 页 · "+tracks.size()+" 首":tracks.size()+" 首");
@@ -144,14 +144,18 @@ final class LxHome extends LinearLayout {
                 LinearLayout row=(LinearLayout)old;
                 if(row==null){
                     row=m.line(false);row.setBackground(m.bg(0xff1c2b38,0));
-                    row.setPadding(0,m.px(6),m.px(12),m.px(6));
+                    row.setPadding(0,m.px(6),m.px(3),m.px(6));
                     TextView rank=m.text("",15,Main.MINT);rank.setGravity(Gravity.CENTER);m.add(row,rank,44,-1,0);
                     LinearLayout info=m.line(true);m.add(row,info,0,-2,1);
                     m.add(info,m.text("",16,Main.PAPER),-1,25,0);
                     m.add(info,m.text("",13,Main.MUTED),-1,21,0);
+                    m.add(row,SourceStrip.moreButton(m),44,44,0);
                 }
                 int number=(page-1)*PlatformCatalog.PAGE+i-before+1;
                 Song s=tracks.get(i-before);
+                SourceStrip.bindMore((TextView)row.getChildAt(2),s.title,()->{
+                    if(pending==session)options.accept(i-before);
+                });
                 TextView rank=(TextView)row.getChildAt(0);
                 rank.setText(String.valueOf(number));rank.setTextColor(!find&&number<=3?Main.PEACH:Main.MINT);
                 LinearLayout info=(LinearLayout)row.getChildAt(1);
@@ -163,6 +167,10 @@ final class LxHome extends LinearLayout {
         list.setOnItemClickListener((v,r,i,k)->{
             if(i<before||i-before==tracks.size()){page+=i<before?-1:1;load();}
             else select.accept(i-before);
+        });
+        list.setOnItemLongClickListener((v,r,i,k)->{
+            if(pending!=session||i<before||i-before>=tracks.size())return false;
+            options.accept(i-before);return true;
         });
         if(!Main.PHONE&&isShown()&&hasWindowFocus()&&(hasFocus()||m.getCurrentFocus()==null))list.requestFocus();
     }

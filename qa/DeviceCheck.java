@@ -238,6 +238,11 @@ public final class DeviceCheck extends Instrumentation {
     }
 }
 
+// Audio checks never open a menu. Route references the themed builder in the app.
+final class LumaDialog extends android.app.AlertDialog.Builder {
+    LumaDialog(Main m){super(m);}
+}
+
 /** Minimal non-UI host for the production engine. Never forwards decoded samples to the speaker. */
 final class Main extends ContextWrapper {
     static final AudioAttributes ATTR=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)

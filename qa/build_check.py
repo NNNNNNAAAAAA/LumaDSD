@@ -63,10 +63,11 @@ def package(tmp, name, xml, sources, resources=(), assets=()):
 
 
 def build(abi):
-    if abi=='keys':
+    if abi in ('keys','touch'):
         with TemporaryDirectory(dir='local') as tmp:
-            tv = Path('out/tv64-debug')
-            package(Path(tmp),abi,keys_manifest,
+            tv = Path('out/mobile64' if abi=='touch' else 'out/tv64-debug')
+            xml=keys_manifest if abi=='keys' else keys_manifest.replace('net.lumadsd.keys','net.lumadsd.touch').replace('landscape','portrait')
+            package(Path(tmp),abi,xml,
                     [tv/'Variant.java','qa/TvKeys.java',*sorted(Path('src').glob('*.java'))],[tv/'res.zip'],
                     [('assets/bridge.js','assets/bridge.js'),
                      (tv/'pack/lib/arm64-v8a/libsource.so','lib/arm64-v8a/libsource.so')])
@@ -108,5 +109,5 @@ def build(abi):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('variant',choices=['tv32','tv64','mobile64','keys'])
+    parser.add_argument('variant',choices=['tv32','tv64','mobile64','keys','touch'])
     build(parser.parse_args().variant)

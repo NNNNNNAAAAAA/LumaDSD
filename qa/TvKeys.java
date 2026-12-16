@@ -63,6 +63,18 @@ public class TvKeys extends Instrumentation {
                 LyricMatch folded=LyricSources.match(loaded.title,loaded.artist,loaded.to-loaded.from);
                 check(folded.artist.equals("罗华")&&folded.title.equals("风与云")&&
                     folded.score("风与云","罗华",122,true)==LyricMatch.EXACT+LyricMatch.SYNC,"indexed CUE match");
+                Song web=new Song("web-check","id.online");web.artist="罗华 / AC/DC";web.title="合唱";
+                ix.add(Index.FAV,web);ix.add(Index.FAV,loaded);
+                ix.artist("罗华","羅華",true);
+                {
+                    Artists grouped=new Artists(ix.list(Index.FAV),ix.artists());
+                    check(grouped.saved.size()==1&&grouped.groups.size()==2&&
+                        grouped.groups.get("罗华").size()==2&&grouped.groups.get("ac/dc").size()==1,"cross-source artists");
+                    check(Artists.credits("羅華/罗华、歌手乙").size()==2,"duplicate credits");
+                    ix.unlink(Index.FAV,loaded);ix.remove("web-check");
+                    check(ix.artists().size()==1&&!ix.has(Index.FAV,web),"source removed");
+                    ix.artist("罗华","羅華",false);
+                }
                 ix.remove("qa");
                 for(int i=0;i<COUNT;i++){
                     Song s=new Song("qa","Song"+i+".flac");s.artist="演奏者 "+i%19;
@@ -243,6 +255,19 @@ public class TvKeys extends Instrumentation {
         row(p.list,0);top=y(p.list);key(back);key(back);key(down);same(p.list,0,top);
         ui(()->{p.refresh(true);m.play.requestFocus();});
         until(()->!p.loading,"refresh on controls");expect(m.play,"keep controls during refresh");
+        ui(()->{p.tab(CollectionPage.ARTISTS);p.focusList();});
+        row(p.list,4);key(right);
+        until(()->!p.loading&&p.artists.saved.size()==1,"favorite by remote");
+        ui(()->p.shuffle.performClick());
+        until(()->p.rows.size()==1&&p.state.savedOnly,"saved artists filter");
+        row(p.list,0);key(ok);
+        until(()->p.shown.size()>300&&p.findArtist.isShown(),"artist tracks");
+        ui(()->p.findArtist.performClick());
+        until(()->m.sources.actions.getCount()==1,"artist source picker");
+        key(back);until(()->!p.loading&&p.findArtist.isShown(),"return to artist");
+        key(back);row(p.list,0);key(right);
+        until(()->!p.loading&&p.artists.saved.isEmpty()&&p.rows.isEmpty(),"unfavorite artist");
+        log("Favorites OK");
         check(m.song==null,"no playback");
     }
     void lyricResults()throws Exception{
@@ -459,8 +484,64 @@ public class TvKeys extends Instrumentation {
         check(!WebAudio.failure(new IOException("sensitive"),false).contains("sensitive"),"redacted diagnostic");
         log("Sources OK");
     }
+    void tap(String text)throws Exception{
+        long end=SystemClock.elapsedRealtime()+6000;
+        while(SystemClock.elapsedRealtime()<end){
+            android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null&&"net.lumadsd.touch".contentEquals(String.valueOf(root.getPackageName()))){
+                for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
+                    if(!text.equals(String.valueOf(node.getText()))&&!text.equals(String.valueOf(node.getContentDescription())))continue;
+                    android.graphics.Rect r=new android.graphics.Rect();node.getBoundsInScreen(r);
+                    long t=SystemClock.uptimeMillis();
+                    for(int type:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){
+                        MotionEvent e=MotionEvent.obtain(t,SystemClock.uptimeMillis(),type,r.centerX(),r.centerY(),0);
+                        e.setSource(InputDevice.SOURCE_TOUCHSCREEN);sendPointerSync(e);e.recycle();
+                    }
+                    waitForIdleSync();Thread.sleep(350);return;
+                }
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("tap "+text);
+    }
+    void touch()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals("net.lumadsd.touch"),"isolated phone");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).commit();
+        new Catalog(prefs).save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        host.getSharedPreferences("sources",0).edit().clear().putString("web-test","测试歌单").putString("kind.web-test","歌单").commit();
+        host.deleteDatabase("tracks.db");host.deleteDatabase("sources.db");
+        Song local=new Song("qa","demo.flac");local.artist="羅華";local.title="本地单曲";
+        try(Index ix=new Index(host)){ix.put(local,1);}
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.hasWindowFocus()&&!m.loading,"launch phone");
+        JSONObject data=SourceFormat.parse("[{\"url\":\"https://example.org/song.flac\",\"title\":\"在线单曲\",\"artist\":\"罗华 / 歌手乙\"}]");
+        java.lang.reflect.Method save=Online.class.getDeclaredMethod("save",String.class,String.class,JSONObject.class);
+        save.setAccessible(true);save.invoke(m.online,"web-test","",data);
+        ui(()->m.sources.open("web-test"));
+        tap("在线单曲 的收藏选项");tap("收藏歌曲");
+        until(()->m.shelf.db.list(Index.FAV).size()==1,"saved web song");
+        tap("在线单曲 的收藏选项");tap("收藏艺术家 · 选择歌手");tap("收藏 · 罗华");
+        until(()->m.shelf.db.artists().size()==1,"saved artist");
+        Song song=m.shelf.db.list(Index.FAV).get(0);
+        java.lang.reflect.Method read=Online.class.getDeclaredMethod("read",String.class,String.class);
+        read.setAccessible(true);
+        check(SourceFormat.path((JSONObject)read.invoke(m.online,song.id,song.path)).equals(song.path),"playback descriptor");
+        tap("曲库");until(()->m.shelf.browsing()&&!m.shelf.page.loading,"phone library");
+        tap("更多");tap("收藏的艺术家");tap("罗华");
+        until(()->m.shelf.page.shown.size()==2,"combined artist");
+        tap("本地单曲 的歌曲选项");tap("收藏歌曲");
+        until(()->m.shelf.db.list(Index.FAV).size()==2,"saved local song");
+        tap("更多");tap("收藏的歌曲");tap("在线单曲 的歌曲选项");tap("取消收藏歌曲");
+        until(()->!m.shelf.page.loading&&m.shelf.page.shown.size()==1,"remove one");
+        check(m.shelf.db.has(Index.FAV,local)&&m.shelf.db.artists().size()==1&&m.queue.isEmpty()&&m.song==null,"independent saves without playback");
+        tap("设置");sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        log("Touch favorites OK");
+    }
     @Override public void onStart(){
         try{
+            if(Main.PHONE){touch();log("PASS");return;}
             servers();catalog();plugins();lyricResults();seed();launch();test();log("PASS");
         }catch(Throwable e){
             while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);

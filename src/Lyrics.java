@@ -113,8 +113,8 @@ final class Lyrics {
     }
     void refreshLabel(){label.setText(source+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms"));}
     final LyricSources providers=new LyricSources();
-    // Older plain-text cache checks did not try the original platform track ID.
-    private static final int CHECKED_TRACK_ID=1<<8;
+    // Recheck plain-text caches once when the matching rules change.
+    private static final int MATCH_REVISION=2<<8;
     int mask(){return prefs.getInt("lyricSources",1);}
     String sourceSummary(){
         return mask()==LyricSources.ALL?"全部 3 个":LyricSources.names(mask());
@@ -163,7 +163,7 @@ final class Lyrics {
                 return;
             }
             int sources=mask();
-            if(plain&&prefs.getInt("checkedSources."+id,0)==(sources|CHECKED_TRACK_ID)&&
+            if(plain&&prefs.getInt("checkedSources."+id,0)==(sources|MATCH_REVISION)&&
                     prefs.getLong("checkAfter."+id,0)>System.currentTimeMillis())return;
             lookup(job,s,v,sources,null,false,plain);
         });
@@ -195,7 +195,7 @@ final class Lyrics {
         }
         LyricSources.Results results;
         try{
-            results=providers.search(sources,new LyricMatch(s.title,s.artist,job.duration),query,target,
+            results=providers.search(sources,LyricSources.match(s.title,s.artist,job.duration),query,target,
                 ()->valid(job,s,v)&&(manual||once||prefs.getBoolean("online",false)));
         }catch(InterruptedException ex){Thread.currentThread().interrupt();return;}
         catch(java.util.concurrent.RejectedExecutionException ex){return;}
@@ -220,14 +220,18 @@ final class Lyrics {
         LyricSources.Hit best=hits.isEmpty()?null:hits.get(0);
         if(best!=null&&best.timed){save(job,s,v,best,once,false);return;}
         if(once){
-            m.post(job,()->{if(v==version)m.message((error.isEmpty()?"未找到同步歌词":error)+"，已保留原歌词");});
+            m.post(job,()->{
+                if(v!=version)return;
+                String reason=error.isEmpty()?"未找到同步歌词":error;
+                m.message(reason+(lrc.lines.isEmpty()?"，可尝试手动搜索":"，已保留原歌词"));
+            });
             return;
         }
         if(!prefs.getBoolean("online",false))return;
         if(plain||best!=null){
             String id=cache(s).getName();
             long wait=results.failed==0?86400000L:300000L;
-            prefs.edit().putInt("checkedSources."+id,sources|CHECKED_TRACK_ID).putLong("checkAfter."+id,System.currentTimeMillis()+wait).apply();
+            prefs.edit().putInt("checkedSources."+id,sources|MATCH_REVISION).putLong("checkAfter."+id,System.currentTimeMillis()+wait).apply();
             if(!plain)save(job,s,v,best,false,false);
         }else display(job,v,"",error.isEmpty()?"未匹配到歌词":error,0);
     }

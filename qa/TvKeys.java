@@ -55,6 +55,15 @@ public class TvKeys extends Instrumentation {
             ix.db().beginTransaction();
             try{
                 ix.remove("qa");
+                Song old=new Song("qa","disc.flac");
+                old.cue=true;old.artist="羅華/樂迷收藏";old.title="風與雲";old.from=6000;old.to=128000;
+                ix.put(old,1);
+                Song loaded=ix.query("WHERE m.k=?",old.key()).get(0);
+                check(loaded.artist.equals("羅華")&&loaded.key().equals(old.key()),"existing CUE index");
+                LyricMatch folded=LyricSources.match(loaded.title,loaded.artist,loaded.to-loaded.from);
+                check(folded.artist.equals("罗华")&&folded.title.equals("风与云")&&
+                    folded.score("风与云","罗华",122,true)==LyricMatch.EXACT+LyricMatch.SYNC,"indexed CUE match");
+                ix.remove("qa");
                 for(int i=0;i<COUNT;i++){
                     Song s=new Song("qa","Song"+i+".flac");s.artist="演奏者 "+i%19;
                     s.title="音乐选段 "+i;s.album="合辑 "+i%20;ix.put(s,1);
@@ -237,6 +246,10 @@ public class TvKeys extends Instrumentation {
         check(m.song==null,"no playback");
     }
     void lyricResults()throws Exception{
+        check(LyricSources.match("風の歌","華",100000).title.equals("風の歌"),"preserve kana titles");
+        if(Build.VERSION.SDK_INT>=29)
+            check(LyricSources.match("遠處的燈","歌手",100000).score("远处的灯","歌手",100,true)>0,"ICU Chinese");
+        check(LyricSources.match("风与云","罗华",100000).score("風與雲","羅華",100,true)>0,"traditional provider");
         LyricMatch m=new LyricMatch("Moon","Singer/Studio",196000);
         String text="[00:01]a\n[00:02]b";
         LyricSources.Hit plain=new LyricSources.Hit("Moon","Singer/Studio",196,"a\nb",0,m);

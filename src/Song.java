@@ -74,6 +74,14 @@ final class Song {
     }
     private static final Pattern FILE=Pattern.compile("(?i)^FILE\\s+(?:\"([^\"]+)\"|(.+?))\\s+\\S+$");
     private static final Pattern INDEX=Pattern.compile("(?i)^INDEX\\s+01\\s+(\\d{1,5}):(\\d\\d):(\\d\\d)$");
+    // Rippers sometimes append their signature to PERFORMER. Keep real duet credits.
+    private static final Pattern COLLECTOR=Pattern.compile("[/／;；、][^/／;；、\\r\\n]{1,24}(?:收藏|珍藏)\\s*$");
+    static String cueArtist(String raw){
+        Matcher suffix=COLLECTOR.matcher(raw);
+        if(!suffix.find())return raw;
+        String performers=raw.substring(0,suffix.start()).trim();
+        return performers.isEmpty()?raw:performers;
+    }
     static ArrayList<Song> cue(String id,String dir,List<String> files,String text){
         ArrayList<Song> songs=new ArrayList<>();
         String file=null,artist="",album="",trackArtist="",trackTitle="";
@@ -106,7 +114,7 @@ final class Song {
                 Song s=new Song(id,dir+file);s.cue=true;
                 s.from=(Long.parseLong(i.group(1))*60+sec)*1000+Math.round(frame*1000.0/75);
                 s.title=trackTitle.isEmpty()?"Track "+(songs.size()+1):trackTitle;
-                s.artist=trackArtist;s.album=album;
+                s.artist=cueArtist(trackArtist.trim().isEmpty()?artist:trackArtist);s.album=album;
                 if(!songs.isEmpty()){
                     Song prev=songs.get(songs.size()-1);
                     if(prev.path.equals(s.path)){

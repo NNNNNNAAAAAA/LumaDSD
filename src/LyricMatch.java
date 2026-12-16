@@ -2,6 +2,7 @@ package net.lumadsd.tv;
 
 import java.text.Normalizer;
 import java.util.Locale;
+import java.util.function.UnaryOperator;
 import java.util.regex.*;
 
 /** Match soundtrack credits without treating alternate performances as aliases. */
@@ -21,18 +22,36 @@ final class LyricMatch {
     static String lead(String artist){
         return artist.split("[/;、]",2)[0].trim();
     }
-    final String title,artist,base,lead;
+    // A small fallback for common names on Android 8/9 without public ICU transliteration.
+    private static final String TRAD="愛風雲夢歸鄉這個們為時過來說後應還對無聽樂聲讓誰見髮發與藝會變長開關間緣雙萬國歲淚歡專輕語輝藍紅綠東兒華寶義傷亂裏裡體頭現場純鄭鄧陳劉黃張楊羅趙鍾馬謝馮吳葉蘇許盧龍孫蕭齊溫賴鳳麗傑倫寧偉榮強蘭軍潔傳學儀韻曉靜凱軒詩賢鋒爾";
+    private static final String SIMPLE="爱风云梦归乡这个们为时过来说后应还对无听乐声让谁见发发与艺会变长开关间缘双万国岁泪欢专轻语辉蓝红绿东儿华宝义伤乱里里体头现场纯郑邓陈刘黄张杨罗赵钟马谢冯吴叶苏许卢龙孙萧齐温赖凤丽杰伦宁伟荣强兰军洁传学仪韵晓静凯轩诗贤锋尔";
+    static String basicFold(String value){
+        StringBuilder out=new StringBuilder(value);
+        for(int i=0;i<value.length();i++){
+            int n=TRAD.indexOf(value.charAt(i));
+            if(n>=0)out.setCharAt(i,SIMPLE.charAt(n));
+        }
+        return out.toString();
+    }
+    final String title,artist,base,lead,originalTitle,originalArtist;
+    private final UnaryOperator<String> fold;
     final long duration;
     LyricMatch(String name,String credits,long ms){
-        title=normalize(name);artist=normalize(credits);duration=ms;
+        this(name,credits,ms,LyricMatch::basicFold);
+    }
+    LyricMatch(String name,String credits,long ms,UnaryOperator<String> fold){
+        this.fold=fold;
+        originalTitle=normalize(name);originalArtist=normalize(credits);
+        title=fold.apply(originalTitle);artist=fold.apply(originalArtist);duration=ms;
         base=base(title);lead=lead(artist);
     }
+    boolean folded(){return !title.equals(originalTitle)||!artist.equals(originalArtist);}
     boolean canRetry(){
         return duration>0&&!base.isEmpty()&&!lead.isEmpty()&&(!base.equals(title)||!lead.equals(artist));
     }
     static final int EXACT=14,SYNC=20;
     int score(String name,String credits,int seconds,boolean synced){
-        String t=normalize(name),a=normalize(credits);
+        String t=fold.apply(normalize(name)),a=fold.apply(normalize(credits));
         if(t.isEmpty()||a.isEmpty())return -1;
         boolean exactTitle=title.equalsIgnoreCase(t),exactArtist=artist.equalsIgnoreCase(a);
         if(!exactTitle&&!base.equalsIgnoreCase(base(t)))return -1;

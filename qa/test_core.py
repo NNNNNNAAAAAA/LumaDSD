@@ -141,6 +141,22 @@ class CoreTest {
         assert tracks.get(1).title.equals("Second") && tracks.get(0).album.equals("Album");
         assert !tracks.get(0).key().equals(tracks.get(1).key());
         assert tracks.get(0).followedBy(tracks.get(1));
+        String credits=cue.replace("INDEX 01 00:00:00","PERFORMER \"羅華 / 樂迷收藏\"\nINDEX 01 00:00:00");
+        List<Song> marked=Song.cue("A","Test/",files,credits);
+        assert marked.get(0).artist.equals("羅華")&&marked.get(1).artist.equals("Test");
+        assert marked.get(0).key().equals(tracks.get(0).key());
+        assert Song.cueArtist("甲/乙／乐迷珍藏").equals("甲/乙");
+        assert Song.cueArtist("甲/乙").equals("甲/乙");
+        assert Song.cueArtist("歌声收藏").equals("歌声收藏");
+        assert Song.cueArtist("甲/收藏家").equals("甲/收藏家");
+        LyricMatch folded=new LyricMatch("風與雲",marked.get(0).artist,marked.get(0).to-marked.get(0).from);
+        assert folded.artist.equals("罗华")&&folded.title.equals("风与云");
+        assert folded.score("风与云","罗华",62,true)==LyricMatch.EXACT+LyricMatch.SYNC;
+        assert folded.score("風與雲","羅華",62,true)==folded.score("风与云","罗华",62,true);
+        assert folded.score("风与云","罗华",70,true)<0;
+        assert folded.score("风与云","歌手乙",62,true)<0;
+        assert folded.score("风与云（現場）","罗华",62,true)<0;
+        System.out.println("PASS: CUE performer cleanup, traditional credits, duration and version checks");
         Song other=new Song("B",tracks.get(1).path);other.cue=true;other.from=62200;
         assert !tracks.get(0).followedBy(other)&&!tracks.get(1).followedBy(tracks.get(0));
         for(int sr:new int[]{44100,48000,88200,96000,176400,192000}){

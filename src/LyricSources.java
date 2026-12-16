@@ -12,6 +12,22 @@ import org.json.*;
 final class LyricSources {
     static final String[] NAMES={"LRCLIB","QQ 音乐","网易云音乐"};
     static final int ALL=(1<<NAMES.length)-1;
+    static LyricMatch match(String name,String credits,long ms){
+        // Keep kana-containing titles and performers in the original script.
+        if((name+credits).matches("(?s).*[ぁ-ヿｦ-ﾟ].*"))
+            return new LyricMatch(name,credits,ms,s->s);
+        return new LyricMatch(name,credits,ms,LyricSources::simplify);
+    }
+    private static synchronized String simplify(String value){
+        if(value.codePoints().noneMatch(c->c>=0x3400&&c<=0x9fff))return value;
+        if(android.os.Build.VERSION.SDK_INT>=29)try{
+            return Chinese.FOLD.transliterate(value);
+        }catch(RuntimeException|LinkageError ignored){}
+        return LyricMatch.basicFold(value);
+    }
+    private static final class Chinese {
+        static final android.icu.text.Transliterator FOLD=android.icu.text.Transliterator.getInstance("Traditional-Simplified");
+    }
     static final class Target {
         final int provider;
         final long id;
@@ -124,7 +140,7 @@ final class LyricSources {
         String get(String url)throws Exception{
             check();
             HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-            c.setRequestProperty("User-Agent","LumaDSD/0.9.11");
+            c.setRequestProperty("User-Agent","LumaDSD/0.9.12");
             c.setConnectTimeout(resolvingId?2500:4000);c.setReadTimeout(resolvingId?3000:5000);c.setInstanceFollowRedirects(false);
             try{
                 if(c.getResponseCode()!=200)throw new IOException();
@@ -170,16 +186,25 @@ final class LyricSources {
             else netease();
         }
         void lrclib()throws Exception{
-            for(int pass=0;pass<(manual==null&&match.canRetry()?2:1);pass++){
-                String query=manual!=null?"q="+enc(manual):"track_name="+enc(pass==0?match.title:match.base)
-                        +"&artist_name="+enc(pass==0?match.artist:match.lead);
+            Set<String> queries=new LinkedHashSet<>();
+            if(manual!=null)queries.add("q="+enc(manual));
+            else{
+                queries.add("track_name="+enc(match.title)+"&artist_name="+enc(match.artist));
+                if(match.canRetry())queries.add("track_name="+enc(match.base)+"&artist_name="+enc(match.lead));
+                if(match.folded()){
+                    queries.add("track_name="+enc(match.originalTitle)+"&artist_name="+enc(match.originalArtist));
+                    if(match.canRetry())queries.add("track_name="+enc(LyricMatch.base(match.originalTitle))
+                            +"&artist_name="+enc(LyricMatch.lead(match.originalArtist)));
+                }
+            }
+            for(String query:queries){
                 JSONArray rows=new JSONArray(get("https://lrclib.net/api/search?"+query));
                 boolean timed=false;
                 for(int i=0;i<Math.min(20,rows.length());i++){
                     JSONObject o=rows.getJSONObject(i);
                     String text=o.optString("syncedLyrics","");
                     if(o.isNull("syncedLyrics")||text.trim().isEmpty())text=o.isNull("plainLyrics")?"":o.optString("plainLyrics");
-                    timed|=accept(o.optString("trackName"),o.optString("artistName"),o.optInt("duration"),text);
+                    timed|=accept(o.optString("trackName"),o.optString("artistName"),(int)Math.round(o.optDouble("duration",0)),text);
                 }
                 if(timed)return;
             }

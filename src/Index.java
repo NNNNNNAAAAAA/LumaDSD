@@ -62,6 +62,7 @@ final class Index extends SQLiteOpenHelper {
     Song read(Cursor c){
         Song s=new Song(c.getString(1),c.getString(2));s.from=c.getLong(3);s.to=c.getLong(4);s.cue=c.getInt(5)>0;
         s.title=c.getString(6);s.artist=c.getString(7);s.album=c.getString(8);s.genre=c.getString(9);s.art=c.getString(10);s.lrc=c.getString(11);
+        if(s.cue)s.artist=Song.cueArtist(s.artist);
         if(s.mp3()){
             for(int i=0;i<3;i++)s.setTag(i,s.rawTag(i));
             if(s.repaired()&&prefs.getBoolean(s.tagKey(),false))s.original(true);

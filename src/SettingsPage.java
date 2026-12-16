@@ -57,6 +57,9 @@ final class SettingsPage extends MenuPage {
         });
 
         LinearLayout app=group(right,"软件更新");
+        link(app,"更新渠道",m.updates::channel,()->choose("更新渠道",
+            new String[]{"正式版 · 仅接收正式发布","测试版 · 包含预发布，可能不稳定"},
+            m.updates.testing()?1:0,i->m.updates.channel(i==1)));
         toggle(app,"自动检查更新","autoCheck",true,()->{
             boolean enabled=!m.prefs.getBoolean("autoCheck",true);
             m.prefs.edit().putBoolean("autoCheck",enabled).apply();

@@ -16,10 +16,24 @@ import org.json.*;
 final class Updates {
     static final String REPO="NNNNNNAAAAAA/LumaDSD";
     static final String PAGE="https://github.com/"+REPO+"/releases";
+    private static final String API="https://api.github.com/repos/"+REPO+"/releases";
     final Main ui;
-    private boolean busy,waiting;
+    private boolean checking,downloading,waiting;
+    private int generation;
     private String ready;
     Updates(Main activity){ui=activity;}
+    boolean testing(){return ui.prefs.getBoolean("testUpdates",false);}
+    String channel(){return testing()?"测试版":"正式版";}
+    void channel(boolean test){
+        if(test==testing())return;
+        if(downloading){ui.message("下载完成后再切换更新渠道");return;}
+        generation++;
+        checking=false;ready=null;waiting=false;
+        ui.prefs.edit().putBoolean("testUpdates",test).remove("lastCheck").apply();
+        ui.message(test?"已切换到测试版，可能包含不稳定功能":
+            current().contains("-")?"已切回正式版，将等待更新的正式版，不会降级":"已切换到正式版");
+        check(false);
+    }
     static int compare(String a,String b){
         String[] x=a.split("[-.]"),y=b.split("[-.]");
         for(int i=0;i<3;i++){
@@ -27,16 +41,19 @@ final class Updates {
             if(diff!=0)return diff;
         }
         if(x.length!=5||y.length!=5)return Integer.compare(y.length,x.length);
+        if(!x[3].equals(y[3]))return x[3].equals("rc")?1:-1;
         return Integer.compare(Integer.parseInt(x[4]),Integer.parseInt(y[4]));
     }
     static String asset(String version){return "LumaDSD-"+Variant.NAME+"-"+version+".apk";}
     static final class Release {
         String version,url,digest;
         long bytes;
-        Release(JSONObject json)throws Exception{
+        Release(JSONObject json)throws IOException,JSONException{this(json,false);}
+        Release(JSONObject json,boolean test)throws IOException,JSONException{
             String tag=json.getString("tag_name");
-            if(!tag.matches("v[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}")||
-                    json.optBoolean("draft")||json.optBoolean("prerelease"))throw new IOException();
+            boolean preview=tag.contains("-");
+            if(!tag.matches("v[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}(?:-(?:beta|rc)\\.[0-9]{1,6})?")||
+                    json.optBoolean("draft",true)||preview!=json.getBoolean("prerelease")||preview&&!test)throw new IOException();
             version=tag.substring(1);
             JSONArray assets=json.getJSONArray("assets");
             String expected=asset(version);
@@ -52,6 +69,26 @@ final class Updates {
             }
             throw new IOException("Missing verified asset");
         }
+    }
+    // GitHub lists releases by date. A later maintenance build may be older than a candidate.
+    static Release newest(JSONArray rows,boolean test)throws IOException{
+        Release best=null;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null)continue;
+            try{
+                Release r=new Release(row,test);
+                if(best==null||compare(r.version,best.version)>0)best=r;
+            }catch(IOException|JSONException ignored){/* Unrelated tag or missing variant. */}
+        }
+        if(best==null)throw new IOException("No verified release for this channel");
+        return best;
+    }
+    static Release latest(boolean test)throws Exception{
+        ByteArrayOutputStream body=new ByteArrayOutputStream();
+        fetch(API+(test?"?per_page=30":"/latest"),body,2000000);
+        String text=body.toString("UTF-8");
+        return test?newest(new JSONArray(text),true):new Release(new JSONObject(text));
     }
     static void fetch(String url,OutputStream output,long limit)throws Exception{
         URL next=new URL(url);
@@ -86,31 +123,36 @@ final class Updates {
     }
     void check(boolean manual){
         long now=System.currentTimeMillis();
-        if(busy){if(manual)ui.message("正在检查或下载更新");return;}
+        if(checking||downloading){if(manual)ui.message("正在检查或下载更新");return;}
         if(!manual&&(!ui.prefs.getBoolean("autoCheck",true)||now-ui.prefs.getLong("lastCheck",0)<86400000L))return;
         if(!manual)ui.prefs.edit().putLong("lastCheck",now).apply();
-        busy=true;
-        if(manual)ui.message("正在检查 GitHub 更新");
+        checking=true;
+        int request=++generation;
+        boolean test=testing();
+        if(manual)ui.message("正在检查 GitHub 更新 · "+channel());
         new Thread(()->{
             try{
-                ByteArrayOutputStream body=new ByteArrayOutputStream();
-                fetch("https://api.github.com/repos/"+REPO+"/releases/latest",body,2000000);
-                Release r=new Release(new JSONObject(body.toString("UTF-8")));
+                Release r=latest(test);
                 ui.runOnUiThread(()->{
-                    busy=false;
+                    if(request!=generation)return;
+                    checking=false;
                     if(!visible())return;
-                    if(compare(r.version,current())<=0){if(manual)ui.message("已是最新版本 "+current());return;}
-                    new LumaDialog(ui).setTitle("发现新版本 "+r.version)
+                    if(compare(r.version,current())<=0){
+                        if(manual)ui.message(!test&&current().contains("-")?"正式版暂未追上当前测试版，不会降级":channel()+"渠道暂无更新 · "+current());
+                        return;
+                    }
+                    new LumaDialog(ui).setTitle("发现"+(r.version.contains("-")?"测试版 ":"正式版 ")+r.version)
                         .setMessage(Variant.NAME+"  ·  "+String.format(Locale.ROOT,"%.1f MB",r.bytes/1e6)+"\n下载后将验证文件和签名，由系统确认安装。")
-                        .setNegativeButton("稍后",null).setPositiveButton("下载",(d,i)->download(r)).show();
+                        .setNegativeButton("稍后",null).setPositiveButton("下载",(d,i)->{if(request==generation)download(r);}).show();
                 });
-            }catch(Exception e){failed(manual,"无法获取对应版本，请检查 GitHub 连接");}
+            }catch(Exception e){ui.runOnUiThread(()->{
+                if(request!=generation)return;
+                checking=false;
+                if(manual&&visible())ui.message("无法获取"+channel()+"更新，请检查 GitHub 连接");
+            });}
         },"release-check").start();
     }
     boolean visible(){return !ui.isFinishing()&&!ui.isDestroyed()&&ui.resumed;}
-    void failed(boolean manual,String message){
-        ui.runOnUiThread(()->{busy=false;if(manual&&visible())ui.message(message);});
-    }
     @SuppressWarnings("deprecation")
     private void verify(File apk,String version)throws Exception{
         PackageManager pm=ui.getPackageManager();
@@ -124,8 +166,8 @@ final class Updates {
         if(a==null||a.length!=1||!Arrays.equals(a,b))throw new IOException();
     }
     private void download(Release r){
-        if(busy)return;
-        busy=true;ui.message("正在下载更新…");
+        if(checking||downloading)return;
+        downloading=true;ui.message("正在下载更新…");
         new Thread(()->{
             File part=new File(ui.getCacheDir(),"download.apk");
             try{
@@ -138,8 +180,10 @@ final class Updates {
                 if(part.length()!=r.bytes||!r.digest.equals(hex.toString()))throw new IOException();
                 verify(part,r.version);
                 if(!part.renameTo(ApkProvider.file(ui)))throw new IOException();
-                ui.runOnUiThread(()->{busy=false;ready=r.version;if(visible())install();});
-            }catch(Exception e){failed(true,"下载或校验失败，未安装更新");}
+                ui.runOnUiThread(()->{downloading=false;ready=r.version;if(visible())install();});
+            }catch(Exception e){ui.runOnUiThread(()->{
+                downloading=false;if(visible())ui.message("下载或校验失败，未安装更新");
+            });}
             finally{part.delete();}
         },"apk-download").start();
     }

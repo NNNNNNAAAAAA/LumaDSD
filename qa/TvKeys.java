@@ -536,7 +536,19 @@ public class TvKeys extends Instrumentation {
         tap("更多");tap("收藏的歌曲");tap("在线单曲 的歌曲选项");tap("取消收藏歌曲");
         until(()->!m.shelf.page.loading&&m.shelf.page.shown.size()==1,"remove one");
         check(m.shelf.db.has(Index.FAV,local)&&m.shelf.db.artists().size()==1&&m.queue.isEmpty()&&m.song==null,"independent saves without playback");
-        tap("设置");sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        tap("设置");
+        check(!m.updates.testing(),"default stable");
+        ui(()->{
+            ScrollView scroll=(ScrollView)m.settingsPage.right.getParent();
+            scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
+            prefs.edit().putLong("lastCheck",123).apply();
+        });
+        tap("更新渠道");tap("测试版 · 包含预发布，可能不稳定");
+        check(new Updates(m).testing()&&!prefs.contains("lastCheck")&&!prefs.getBoolean("autoCheck",true),"test channel saved independently");
+        tap("更新渠道");tap("正式版 · 仅接收正式发布");
+        check(!new Updates(m).testing(),"switch back to stable");
+        log("Update channels OK");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         log("Touch favorites OK");
         until(()->m.settingsPage==null,"dismiss settings");
         if("1".equals(retryFlag))retry(song);

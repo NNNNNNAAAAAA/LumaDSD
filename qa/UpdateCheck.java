@@ -62,12 +62,35 @@ public final class UpdateCheck extends Instrumentation {
     void reject(JSONObject body,String name)throws Exception{
         try{new Updates.Release(body);throw new AssertionError(name);}catch(IOException ok){}
     }
+    JSONObject release(String version)throws Exception{
+        String file=Updates.asset(version);
+        JSONObject asset=new JSONObject().put("name",file).put("size",42).put("digest","sha256:"+args.getString("digest"))
+            .put("browser_download_url",Updates.PAGE+"/download/v"+version+"/"+file);
+        return new JSONObject().put("tag_name","v"+version).put("draft",false)
+            .put("prerelease",version.contains("-")).put("assets",new JSONArray().put(asset));
+    }
+    void channels()throws Exception{
+        JSONObject broken=release("2.0.0-rc.3");
+        broken.getJSONArray("assets").getJSONObject(0).put("digest","bad");
+        JSONObject foreign=release("2.0.0-rc.4");
+        foreign.getJSONArray("assets").getJSONObject(0).put("browser_download_url","https://example.org/a.apk");
+        JSONArray rows=new JSONArray().put(release("1.0.0-rc.10")).put(release("1.0.0-rc.2"))
+            .put(release("1.0.0-beta.30")).put(release("0.9.14")).put(broken).put(foreign)
+            .put(release("3.0.0-rc.1").put("draft",true)).put(release("4.0.0-rc.2").put("prerelease",false));
+        check(Updates.newest(rows,false).version.equals("0.9.14"),"stable only");
+        check(Updates.newest(rows,true).version.equals("1.0.0-rc.10"),"numeric candidate, verified variant");
+        rows.put(release("1.0.0"));
+        check(Updates.newest(rows,true).version.equals("1.0.0"),"promote to stable");
+        check(Updates.compare("0.9.14","1.0.0-rc.1")<0,"no downgrade");
+        reject(release("1.0.0-rc.1"),"stable rejected preview");
+    }
     @Override public void onStart(){
         Bundle out=new Bundle();
         try{
             String variant=args.getString("variant"),prev=args.getString("current"),v=args.getString("latest");
             check(getTargetContext().getPackageName().equals("net.lumadsd.upcheck"),"package");
             migration(variant,"1".equals(args.getString("seed")));
+            if(prev.equals(args.getString("build")))channels();
             String name="LumaDSD-"+variant+"-"+v+".apk";
             byte[] data;
             try(InputStream s=getTargetContext().getAssets().open("release.json")){data=s.readAllBytes();}

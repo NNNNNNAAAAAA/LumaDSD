@@ -24,7 +24,7 @@ manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/androi
  <instrumentation android:name="net.lumadsd.tv.DeviceCheck" android:targetPackage="net.lumadsd.check"/>
 </manifest>'''
 keys_manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
- package="net.lumadsd.keys" android:versionCode="1">
+ package="net.lumadsd.keys" android:versionCode="1" android:versionName="1.0.0-rc.1">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <application android:allowBackup="false" android:label="Luma navigation check"
     android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:icon="@drawable/icon">

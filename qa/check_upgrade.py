@@ -91,7 +91,7 @@ def main():
         parser.error('Test package already present, leaving it untouched')
     for old in args.previous:
         run(sys.executable,'qa/check_release.py','--previous',old)
-    # Candidates are not offered by the updater. Exercise its path to the future stable release.
+    # Older builds only understand stable metadata. Also test both channels on the new build.
     stable=latest.partition('-rc.')[0]
     if stable!=latest:print('Simulated stable update metadata:',stable)
     assets={v:asset(v,latest,stable) for v in VARIANTS}
@@ -109,7 +109,7 @@ def main():
                         raise RuntimeError('Test install failed')
                     installed=True
                     result=device('shell','am','instrument','-w','-r','-e','variant',variant,
-                                  '-e','current',version,'-e','latest',stable,'-e','seed','1' if i==0 else '0',
+                                  '-e','current',version,'-e','latest',stable,'-e','build',latest,'-e','seed','1' if i==0 else '0',
                                   '-e','digest',info['digest'][7:],'-e','bytes',str(info['size']),RUNNER)
                     print(result,flush=True)
                     if 'stream=PASS ' not in result or 'FAIL' in result:

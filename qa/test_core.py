@@ -90,7 +90,11 @@ class CoreTest {
         LyricMatch tagged=new LyricMatch(full,"歌手甲",284000);
         assert tagged.canRetry()&&tagged.base.equals("故乡");
         assert tagged.score("故乡","歌手甲",284,true)>=0;
-        assert tagged.score(full,"歌手甲",288,false)>tagged.score("故乡","歌手甲",284,true);
+        assert tagged.score(full,"歌手甲",284,false)<tagged.score("故乡","歌手甲",286,true);
+        assert tagged.score(full,"歌手甲",284,true)>tagged.score("故乡","歌手甲",284,true);
+        assert !LyricMatch.synchronizedText("[00:00.00]Intro\n[00:00.00]Other");
+        assert !LyricMatch.synchronizedText("[00:00.00]\n[00:05.30]\nPlain text");
+        assert LyricMatch.synchronizedText("[00:00.00]Intro\n[00:12.40]Verse");
         assert tagged.score(full,"歌手甲",289,true)<0;
         assert !new LyricMatch("普通歌曲","歌手甲",0).canRetry();
         assert new LyricMatch("故乡","歌手甲",0).score(full,"歌手甲",284,false)<0;

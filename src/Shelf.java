@@ -339,8 +339,12 @@ final class Shelf {
                 }
                 if(copySide(lib,s.dir(),s.lrc,new File(dir,"audio.lrc")))saved.lrc="audio.lrc";
                 File before=m.lyrics.cache(s),after=m.lyrics.cache(saved);
-                if(copyCache(before,after)&&m.prefs.getBoolean("manual."+before.getName(),false))
-                    m.prefs.edit().putBoolean("manual."+after.getName(),true).apply();
+                if(copyCache(before,after)){
+                    String from=before.getName(),to=after.getName();
+                    m.prefs.edit().putBoolean("manual."+to,m.prefs.getBoolean("manual."+from,false))
+                        .putString("lyricBy."+to,m.prefs.getString("lyricBy."+from,""))
+                        .putLong("offset."+to,m.prefs.getLong("offset."+from,0)).apply();
+                }
                 db.put(saved,1);info("下载完成，已加入离线下载");
             }catch(Exception ex){info(stopCopy?"已取消下载":"下载失败，请检查连接和剩余空间");}
             finally{part.delete();saving="";post(this::changed);}
@@ -370,7 +374,7 @@ final class Shelf {
                 if(audio.isFile()&&!audio.delete()){m.message("无法删除副本");return;}
                 new File(dir,"cover.jpg").delete();new File(dir,"audio.lrc").delete();dir.delete();
                 File cached=m.lyrics.cache(s);cached.delete();
-                m.prefs.edit().remove("manual."+cached.getName()).remove("offset."+cached.getName()).apply();
+                Lyrics.forget(m.prefs.edit(),cached.getName()).remove("offset."+cached.getName()).apply();
                 db.db().delete("music","k=?",new String[]{s.key()});db.db().delete("lists","k=?",new String[]{s.key()});
                 m.message("已删除离线副本");changed();
             }).show();

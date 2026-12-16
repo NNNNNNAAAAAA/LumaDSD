@@ -605,6 +605,7 @@ public class Main extends Activity {
     }
     protected void onStop(){super.onStop();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){
+        if(lyrics!=null)lyrics.providers.close();
         if(settingsPage!=null)settingsPage.dismiss();
         epoch++;cancelWarm();shelf.remember();shelf.close();extras.shutdownNow();if(song!=null)song.cancel();song=null;MusicService.refresh(this);timer.removeCallbacksAndMessages(null);browser.shutdownNow();localBrowser.shutdownNow();player.shutdown();
         audio.abandonAudioFocusRequest(focus);super.onDestroy();

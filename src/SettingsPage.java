@@ -45,6 +45,7 @@ final class SettingsPage extends MenuPage {
             }));
         }
         toggle(lyrics,"在线匹配歌词","online",false,m.lyrics::toggleOnline);
+        link(lyrics,"歌词来源",m.lyrics::sourceSummary,()->m.lyrics.chooseSources(false,false));
 
         LinearLayout library=group(left,"音乐库");
         link(library,"启动时自动扫描",this::autoSummary,this::autoScan);

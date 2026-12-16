@@ -209,9 +209,21 @@ public class TvKeys extends Instrumentation {
         until(()->!p.loading,"refresh on controls");expect(m.play,"keep controls during refresh");
         check(m.song==null,"no playback");
     }
+    void lyricResults(){
+        LyricMatch m=new LyricMatch("Moon","Singer/Studio",196000);
+        String text="[00:01]a\n[00:02]b";
+        LyricSources.Hit plain=new LyricSources.Hit("Moon","Singer/Studio",196,"a\nb",0,m);
+        LyricSources.Hit timed=new LyricSources.Hit("Moon","Singer",195,text,1,m);
+        LyricSources.Hit duplicate=new LyricSources.Hit("Moon","Singer",195,text+"\n",2,m);
+        LyricSources.Hit exact=new LyricSources.Hit("Moon","Singer/Studio",196,text,2,m);
+        LyricSources.Results r=new LyricSources.Results();
+        r.merge(java.util.Arrays.asList(plain,timed,duplicate,exact));
+        check(r.hits.size()==3&&r.hits.get(0)==exact&&r.hits.get(1).timed&&r.hits.get(2)==plain,"lyrics order + duplicates");
+        check(LyricSources.names(1).equals("LRCLIB")&&!LyricSources.names(6).contains("LRCLIB"),"source opt-in");
+    }
     @Override public void onStart(){
         try{
-            seed();launch();test();log("PASS");
+            lyricResults();seed();launch();test();log("PASS");
         }catch(Throwable e){
             while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);
             for(StackTraceElement line:e.getStackTrace())if(line.getClassName().startsWith("net.lumadsd."))log(line.toString());

@@ -41,7 +41,7 @@ final class Covers {
         if(wait>0)Thread.sleep(wait);
         last=SystemClock.elapsedRealtime();
         String query="releasegroup:"+quote(s.album)+" AND artist:"+quote(s.artist);
-        String url="https://musicbrainz.org/ws/2/release-group/?fmt=json&limit=3&query="+Lyrics.enc(query);
+        String url="https://musicbrainz.org/ws/2/release-group/?fmt=json&limit=3&query="+java.net.URLEncoder.encode(query,"UTF-8");
         JSONArray groups=new JSONObject(new String(read(url,524288),StandardCharsets.UTF_8)).getJSONArray("release-groups");
         for(int i=0;i<groups.length();i++){
             JSONObject g=groups.getJSONObject(i);

@@ -1,0 +1,206 @@
+package net.lumadsd.tv;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
+import org.json.*;
+
+/** Anonymous HTTPS requests only. No account, audio upload, proxy or redirects. */
+final class LyricSources {
+    static final String[] NAMES={"LRCLIB","QQ 音乐","网易云音乐"};
+    static final int ALL=(1<<NAMES.length)-1;
+    static String names(int mask){
+        List<String> list=new ArrayList<>();
+        for(int i=0;i<NAMES.length;i++)if((mask&(1<<i))!=0)list.add(NAMES[i]);
+        return String.join("、",list);
+    }
+    static final class Hit {
+        final String name,artist,text,source;
+        final boolean timed;
+        final int seconds,score;
+        Hit(String name,String artist,int seconds,String text,int provider,LyricMatch match){
+            this.name=name;this.artist=artist;this.seconds=seconds;this.text=text;
+            source=NAMES[provider];
+            timed=LyricMatch.synchronizedText(text);
+            score=match.score(name,artist,seconds,timed);
+        }
+    }
+    static final class Results {
+        final ArrayList<Hit> hits=new ArrayList<>();
+        int failed;
+        void merge(List<Hit> items){
+            items.sort(Comparator.comparing((Hit h)->!h.timed)
+                    .thenComparingInt(h->-h.score).thenComparing(h->h.source));
+            Set<String> seen=new HashSet<>();
+            for(Hit h:items)if(seen.add(LyricMatch.identity(h.name,h.artist,h.seconds,h.text)))hits.add(h);
+        }
+    }
+    private final ExecutorService workers=Executors.newFixedThreadPool(NAMES.length);
+    void close(){workers.shutdownNow();}
+    Results search(int mask,LyricMatch match,String manual,BooleanSupplier active)throws InterruptedException{
+        Results result=new Results();
+        List<Hit> found=Collections.synchronizedList(new ArrayList<>());
+        CompletionService<Boolean> tasks=new ExecutorCompletionService<>(workers);
+        List<Future<Boolean>> pending=new ArrayList<>();
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        try{
+            for(int i=0;i<NAMES.length;i++){
+                if((mask&(1<<i))==0)continue;
+                Query q=new Query(i,match,manual,active,found);
+                pending.add(tasks.submit(()->{q.run();return true;}));
+            }
+            int remaining=pending.size();
+            while(remaining>0&&active.getAsBoolean()&&System.nanoTime()<end){
+                Future<Boolean> done=tasks.poll(120,TimeUnit.MILLISECONDS);
+                if(done==null)continue;
+                remaining--;
+                try{done.get();}catch(ExecutionException e){result.failed++;}
+                // Manual search needs the entire list. An exact synced hit cannot be outranked.
+                if(manual==null){
+                    synchronized(found){
+                        if(found.stream().anyMatch(h->h.score==LyricMatch.EXACT+LyricMatch.SYNC))break;
+                    }
+                }
+            }
+            result.failed+=remaining;
+        }finally{
+            for(Future<?> f:pending)f.cancel(true);
+        }
+        result.merge(new ArrayList<>(found));
+        return result;
+    }
+    private static String enc(String s)throws UnsupportedEncodingException{
+        return URLEncoder.encode(s,"UTF-8").replace("+","%20");
+    }
+    private static final class Query {
+        final int provider;
+        final LyricMatch match;
+        final String manual,words;
+        final BooleanSupplier active;
+        final List<Hit> found;
+        Query(int provider,LyricMatch m,String manual,BooleanSupplier active,List<Hit> hits){
+            this.provider=provider;match=m;this.manual=manual;this.active=active;found=hits;
+            words=manual!=null?manual:m.base+" "+m.lead;
+        }
+        void check()throws InterruptedIOException{
+            if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())throw new InterruptedIOException();
+        }
+        String get(String url)throws Exception{
+            check();
+            HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+            c.setRequestProperty("User-Agent","LumaDSD/0.9.5");
+            c.setConnectTimeout(4000);c.setReadTimeout(5000);c.setInstanceFollowRedirects(false);
+            try{
+                if(c.getResponseCode()!=200)throw new IOException();
+                try(InputStream in=c.getInputStream();ByteArrayOutputStream data=new ByteArrayOutputStream()){
+                    byte[] buf=new byte[8192];int n;
+                    while((n=in.read(buf))!=-1){
+                        check();
+                        if(data.size()+n>3*1024*1024)throw new IOException();
+                        data.write(buf,0,n);
+                    }
+                    return data.toString("UTF-8");
+                }
+            }finally{c.disconnect();}
+        }
+        boolean accept(String title,String artist,int sec,String text)throws Exception{
+            if(text==null||text.trim().isEmpty()||text.length()>256*1024)return false;
+            if(manual==null&&match.score(title,artist,sec,false)<0)return false;
+            check();
+            Hit h=new Hit(title,artist,sec,text,provider,match);
+            if(!h.timed&&(text.contains("纯音乐，请欣赏")||text.contains("纯音乐，请您欣赏")||
+                    text.contains("暂无歌词")||Lrc.parse(text).lines.isEmpty()))return false;
+            found.add(h);
+            return h.timed;
+        }
+        void run()throws Exception{
+            if(words.length()>500)throw new IOException();
+            if(provider==0)lrclib();
+            else if(provider==1)qq();
+            else netease();
+        }
+        void lrclib()throws Exception{
+            for(int pass=0;pass<(manual==null&&match.canRetry()?2:1);pass++){
+                String query=manual!=null?"q="+enc(manual):"track_name="+enc(pass==0?match.title:match.base)
+                        +"&artist_name="+enc(pass==0?match.artist:match.lead);
+                JSONArray rows=new JSONArray(get("https://lrclib.net/api/search?"+query));
+                boolean timed=false;
+                for(int i=0;i<Math.min(20,rows.length());i++){
+                    JSONObject o=rows.getJSONObject(i);
+                    String text=o.optString("syncedLyrics","");
+                    if(o.isNull("syncedLyrics")||text.trim().isEmpty())text=o.isNull("plainLyrics")?"":o.optString("plainLyrics");
+                    timed|=accept(o.optString("trackName"),o.optString("artistName"),o.optInt("duration"),text);
+                }
+                if(timed)return;
+            }
+        }
+        String credits(JSONArray artists)throws JSONException{
+            List<String> list=new ArrayList<>();
+            for(int i=0;i<artists.length();i++)list.add(artists.getJSONObject(i).getString("name"));
+            return String.join("/",list);
+        }
+        void netease()throws Exception{
+            JSONObject response=new JSONObject(get("https://music.163.com/api/search/get/?s="+enc(words)+"&type=1&limit=15&offset=0"));
+            if(response.optInt("code")!=200)throw new IOException();
+            JSONArray rows=response.getJSONObject("result").optJSONArray("songs");
+            if(rows==null)return;
+            int attempts=0;
+            for(int i=0;i<rows.length()&&attempts<(manual==null?2:4);i++){
+                JSONObject o=rows.getJSONObject(i);
+                String title=o.getString("name"),artist=credits(o.getJSONArray("artists"));
+                int seconds=(int)Math.round(o.optLong("duration")/1000.0);
+                if(manual==null&&match.score(title,artist,seconds,false)<0)continue;
+                attempts++;
+                JSONObject body=new JSONObject(get("https://music.163.com/api/song/lyric?id="+o.getLong("id")+"&lv=1&kv=1&tv=-1"));
+                if(body.optInt("code")!=200)throw new IOException();
+                JSONObject lrc=body.optJSONObject("lrc");
+                if(lrc!=null&&!lrc.isNull("lyric")&&accept(title,artist,seconds,lrc.optString("lyric"))&&manual==null)return;
+            }
+        }
+        JSONObject request(String module,String method,JSONObject param)throws JSONException{
+            return new JSONObject().put("module",module).put("method",method).put("param",param);
+        }
+        void qq()throws Exception{
+            JSONObject search=new JSONObject(get("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key="+enc(words)));
+            if(search.optInt("code",-1)!=0)throw new IOException();
+            JSONObject group=search.getJSONObject("data").optJSONObject("song");
+            JSONArray rows=group==null?null:group.optJSONArray("itemlist");
+            if(rows==null)return;
+            JSONObject batch=new JSONObject().put("comm",new JSONObject().put("ct",19).put("cv",0));
+            List<Long> ids=new ArrayList<>();
+            for(int i=0;i<rows.length()&&ids.size()<3;i++){
+                JSONObject o=rows.getJSONObject(i);
+                long id=o.optLong("id");
+                String mid=o.optString("mid");
+                if(id<=0||!mid.matches("[A-Za-z0-9]{1,32}")||ids.contains(id))continue;
+                int n=ids.size();ids.add(id);
+                batch.put("d"+n,request("music.pf_song_detail_svr","get_song_detail_yqq",
+                        new JSONObject().put("song_mid",mid).put("song_type",0)));
+                batch.put("l"+n,request("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
+                        new JSONObject().put("songID",id).put("qrc",0).put("trans",0).put("roma",0)));
+            }
+            if(ids.isEmpty())return;
+            JSONObject reply=new JSONObject(get("https://u.y.qq.com/cgi-bin/musicu.fcg?data="+enc(batch.toString())));
+            if(reply.optInt("code",-1)!=0)throw new IOException();
+            boolean ok=false;
+            for(int i=0;i<ids.size();i++){
+                JSONObject d=reply.optJSONObject("d"+i),l=reply.optJSONObject("l"+i);
+                if(d==null||l==null||d.optInt("code",-1)!=0||l.optInt("code",-1)!=0)continue;
+                JSONObject t=d.getJSONObject("data").getJSONObject("track_info"),a=l.getJSONObject("data");
+                long id=ids.get(i);
+                if(t.optLong("id")!=id||a.optLong("songID",id)!=id)continue;
+                ok=true;
+                String raw=a.optString("lyric","");
+                if(raw.isEmpty()||a.optInt("crypt")!=0)continue;
+                try{
+                    String text=new String(Base64.getDecoder().decode(raw.trim()),StandardCharsets.UTF_8);
+                    accept(t.getString("title"),credits(t.getJSONArray("singer")),t.getInt("interval"),text);
+                }catch(IllegalArgumentException ignored){}
+            }
+            if(!ok)throw new IOException();
+        }
+    }
+}

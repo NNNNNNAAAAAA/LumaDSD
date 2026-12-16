@@ -10,9 +10,7 @@ import android.text.style.*;
 import android.widget.*;
 import java.util.*;
 import java.io.*;
-import java.net.*;
 import java.nio.charset.StandardCharsets;
-import org.json.*;
 
 final class Lyrics {
     final Main m;
@@ -86,6 +84,9 @@ final class Lyrics {
     File cache(Song s){
         return new File(m.getFilesDir(),UUID.nameUUIDFromBytes(s.key().getBytes(StandardCharsets.UTF_8))+".lrc");
     }
+    static SharedPreferences.Editor forget(SharedPreferences.Editor edit,String id){
+        return edit.remove("manual."+id).remove("lyricBy."+id).remove("checkAfter."+id).remove("checkedSources."+id);
+    }
     String convert(String text){
         int kind=prefs.getInt("script",0);
         if(kind!=0&&Build.VERSION.SDK_INT>=29)try{
@@ -106,131 +107,186 @@ final class Lyrics {
         });
     }
     void refreshLabel(){label.setText(source+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms"));}
+    final LyricSources providers=new LyricSources();
+    int mask(){return prefs.getInt("lyricSources",1);}
+    String sourceSummary(){
+        return mask()==LyricSources.ALL?"全部 3 个":LyricSources.names(mask());
+    }
+    boolean valid(Engine job,Song s,int v){
+        return v==version&&!job.cancelled&&job.item==s&&!Thread.currentThread().isInterrupted();
+    }
     void load(Engine job){
         int v=++version;
         Song s=job.item;
-        key="offset."+cache(s).getName();delta=prefs.getLong(key,0);
+        File f=cache(s);
+        key="offset."+f.getName();delta=prefs.getLong(key,0);
         m.extras.execute(()->{
-            File f=cache(s);
-            try{
-                if(f.exists()&&prefs.getBoolean("manual."+f.getName(),false)){
-                    display(job,v,Song.decode(java.nio.file.Files.readAllBytes(f.toPath())),"手动匹配",0);return;
-                }
-            }catch(Exception ignored){}
+            if(!valid(job,s,v))return;
+            String id=f.getName(),saved="",fallback="",labelText="";
+            long originMs=0;
+            if(f.exists())try{saved=Song.decode(java.nio.file.Files.readAllBytes(f.toPath()));}catch(IOException ignored){}
+            String by=prefs.getString("lyricBy."+id,"");
+            String suffix=by.isEmpty()?"":" · "+by;
+            if(!saved.trim().isEmpty()&&prefs.getBoolean("manual."+id,false)){
+                display(job,v,saved,"手动匹配"+suffix,0);return;
+            }
             if(!s.lrc.isEmpty())try{
                 String data=job.library.text(s.dir()+s.lrc);
                 if(!data.trim().isEmpty()){
-                    display(job,v,data,"本地歌词",s.cue&&Song.stem(s.lrc).equalsIgnoreCase(Song.stem(s.file()))?s.from:0);return;
+                    fallback=data;labelText="本地歌词";
+                    originMs=s.cue&&Song.stem(s.lrc).equalsIgnoreCase(Song.stem(s.file()))?s.from:0;
+                    if(LyricMatch.synchronizedText(data)){display(job,v,data,labelText,originMs);return;}
                 }
             }catch(Exception ignored){}
-            if(!job.embedded.isEmpty()){display(job,v,job.embedded,"内嵌歌词",s.from);return;}
-            if(f.exists())try{display(job,v,Song.decode(java.nio.file.Files.readAllBytes(f.toPath())),"缓存歌词",0);return;}catch(Exception ignored){}
-            if(prefs.getBoolean("online",false)&&!s.artist.isEmpty()&&!job.cancelled){
-                search(job,s,v,null);return;
+            if(!job.embedded.trim().isEmpty()){
+                if(LyricMatch.synchronizedText(job.embedded)){display(job,v,job.embedded,"内嵌歌词",s.from);return;}
+                if(fallback.isEmpty()){fallback=job.embedded;labelText="内嵌歌词";originMs=s.from;}
             }
-            display(job,v,"",!prefs.getBoolean("online",false)?"在线匹配已关闭":"缺少歌手",0);
+            boolean local=!fallback.isEmpty();
+            if(!saved.trim().isEmpty()){
+                if(LyricMatch.synchronizedText(saved)){display(job,v,saved,"缓存歌词"+suffix,0);return;}
+                if(!local){fallback=saved;labelText="缓存歌词"+suffix;}
+            }
+            boolean plain=!fallback.isEmpty();
+            if(plain)display(job,v,fallback,labelText,originMs);
+            // Existing users consented to LRCLIB only, and only for missing lyrics.
+            if(local&&!prefs.contains("lyricSources"))return;
+            if(!prefs.getBoolean("online",false)||s.artist.trim().isEmpty()||s.title.trim().isEmpty()){
+                if(!plain)display(job,v,"",!prefs.getBoolean("online",false)?"在线匹配已关闭":"缺少歌名或歌手",0);
+                return;
+            }
+            int sources=mask();
+            if(plain&&prefs.getInt("checkedSources."+id,0)==sources&&
+                    prefs.getLong("checkAfter."+id,0)>System.currentTimeMillis())return;
+            lookup(job,s,v,sources,null,false,plain);
         });
     }
-    static String enc(String s)throws Exception{return URLEncoder.encode(s,"UTF-8");}
-    static String lyric(JSONObject obj){
-        for(String k:new String[]{"syncedLyrics","plainLyrics"})if(!obj.isNull(k)&&!obj.optString(k).trim().isEmpty())return obj.optString(k);
-        return "";
-    }
-    static JSONArray find(String q)throws Exception{
-        HttpURLConnection c=(HttpURLConnection)new URL("https://lrclib.net/api/search?"+q).openConnection();
-        c.setRequestProperty("User-Agent","LumaDSD (https://github.com/NNNNNNAAAAAA/LumaDSD)");
-        c.setConnectTimeout(5000);c.setReadTimeout(7000);c.setInstanceFollowRedirects(false);
-        try(InputStream in=c.getInputStream();ByteArrayOutputStream data=new ByteArrayOutputStream()){
-            byte[] buf=new byte[8192];int n;
-            while((n=in.read(buf))!=-1){
-                if(data.size()+n>3*1024*1024)throw new IOException();
-                data.write(buf,0,n);
-            }
-            return new JSONArray(data.toString("UTF-8"));
-        }finally{c.disconnect();}
-    }
-    void save(Engine job,Song source,int v,String text,boolean manual){
-        if(job.cancelled||job.item!=source||v!=version)return;
-        if(!manual&&!prefs.getBoolean("online",false))return;
-        File f=cache(source);
+    void save(Engine job,Song s,int v,LyricSources.Hit hit,boolean pinned){
+        if(!valid(job,s,v)||(!pinned&&!prefs.getBoolean("online",false)))return;
+        File f=cache(s);
+        File temp=null;
         try{
-            java.nio.file.Files.write(f.toPath(),text.getBytes(StandardCharsets.UTF_8));
-            prefs.edit().putBoolean("manual."+f.getName(),manual).apply();
-        }catch(IOException ignored){}
-        display(job,v,text,manual?"手动匹配":"在线歌词",0);
+            temp=File.createTempFile("lyrics-",".tmp",f.getParentFile());
+            java.nio.file.Files.write(temp.toPath(),hit.text.getBytes(StandardCharsets.UTF_8));
+            if(!valid(job,s,v))return;
+            java.nio.file.Files.move(temp.toPath(),f.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            prefs.edit().putBoolean("manual."+f.getName(),pinned).putString("lyricBy."+f.getName(),hit.source).apply();
+        }catch(IOException ignored){
+            m.post(job,()->{if(v==version)m.message("未能保存歌词，本次仍可显示");});
+        }finally{if(temp!=null)temp.delete();}
+        display(job,v,hit.text,(pinned?"手动匹配 · ":"在线歌词 · ")+hit.source,0);
     }
-    void automatic(Engine job,Song s,int v)throws Exception{
-        LyricMatch match=new LyricMatch(s.title,s.artist,job.duration);
-        for(int pass=0;pass<(match.canRetry()?2:1);pass++){
-            if(job.cancelled||job.item!=s||v!=version||!prefs.getBoolean("online",false))return;
-            JSONArray results=find("track_name="+enc(pass==0?match.title:match.base)+
-                "&artist_name="+enc(pass==0?match.artist:match.lead));
-            int best=-1;
-            String chosen="";
-            for(int i=0;i<results.length();i++){
-                JSONObject obj=results.getJSONObject(i);
-                String text=lyric(obj);
-                if(text.isEmpty())continue;
-                int score=match.score(obj.optString("trackName"),obj.optString("artistName"),
-                    obj.optInt("duration"),text.equals(obj.optString("syncedLyrics")));
-                if(score>best){best=score;chosen=text;}
-            }
-            if(best>=0){save(job,s,v,chosen,false);return;}
-        }
-        display(job,v,"","未匹配到歌词",0);
-    }
-    void search(Engine job,Song s,int v,String q){
-        if(job.cancelled||job.item!=s||v!=version)return;
+    void lookup(Engine job,Song s,int v,int sources,String query,boolean once,boolean plain){
+        if(!valid(job,s,v))return;
+        boolean manual=query!=null;
+        LyricSources.Results results;
         try{
-            if(q==null){automatic(job,s,v);return;}
-            JSONArray results=find("q="+enc(q));
-            ArrayList<String> names=new ArrayList<>(),texts=new ArrayList<>();
-            HashSet<String> seen=new HashSet<>();
-            for(int i=0;i<results.length();i++){
-                JSONObject obj=results.getJSONObject(i);
-                String text=lyric(obj);if(text.isEmpty())continue;
-                String artist=obj.optString("artistName"),title=obj.optString("trackName");
-                int sec=obj.optInt("duration");
-                if(!seen.add(LyricMatch.identity(title,artist,sec,text)))continue;
-                names.add(title+" · "+artist+"  "+m.time(sec*1000L)+(text.equals(obj.optString("syncedLyrics"))?" 同步":" 纯文本"));
-                texts.add(text);
-            }
+            results=providers.search(sources,new LyricMatch(s.title,s.artist,job.duration),query,
+                ()->valid(job,s,v)&&(manual||once||prefs.getBoolean("online",false)));
+        }catch(InterruptedException ex){Thread.currentThread().interrupt();return;}
+        catch(java.util.concurrent.RejectedExecutionException ex){return;}
+        if(!valid(job,s,v))return;
+        List<LyricSources.Hit> hits=results.hits;
+        String error=results.failed==Integer.bitCount(sources)?"歌词源连接失败":results.failed>0?
+            "部分歌词源未响应":"";
+        if(manual){
             m.post(job,()->{
-                if(v!=version)return;
-                m.shelf.select("选择歌词版本",names.toArray(new String[0]),i->
-                    m.extras.execute(()->save(job,s,v,texts.get(i),true)));
+                if(!valid(job,s,v))return;
+                if(hits.isEmpty()){m.message(error.isEmpty()?"没有找到歌词":error);return;}
+                String[] names=new String[hits.size()];
+                for(int i=0;i<names.length;i++){
+                    LyricSources.Hit h=hits.get(i);
+                    names[i]=(h.timed?"同步":"纯文本")+" · "+h.source+"  "+m.time(h.seconds*1000L)+"\n"+h.name+" · "+h.artist;
+                }
+                m.shelf.select(error.isEmpty()?"选择歌词版本":error,names,i->
+                    m.extras.execute(()->save(job,s,v,hits.get(i),true)));
             });
-        }catch(Exception ex){
-            if(q!=null)m.post(job,()->{if(v==version)m.message("在线搜索失败，请检查网络");});
-            else display(job,v,"","在线搜索失败",0);
+            return;
         }
+        LyricSources.Hit best=hits.isEmpty()?null:hits.get(0);
+        if(best!=null&&best.timed){save(job,s,v,best,once);return;}
+        if(once){
+            m.post(job,()->{if(v==version)m.message((error.isEmpty()?"未找到同步歌词":error)+"，已保留原歌词");});
+            return;
+        }
+        if(!prefs.getBoolean("online",false))return;
+        if(plain||best!=null){
+            String id=cache(s).getName();
+            long wait=results.failed==0?86400000L:300000L;
+            prefs.edit().putInt("checkedSources."+id,sources).putLong("checkAfter."+id,System.currentTimeMillis()+wait).apply();
+            if(!plain)save(job,s,v,best,false);
+        }else display(job,v,"",error.isEmpty()?"未匹配到歌词":error,0);
     }
     void toggleOnline(){
         if(prefs.getBoolean("online",false)){
-            prefs.edit().putBoolean("online",false).apply();m.message("已关闭自动匹配");return;
+            prefs.edit().putBoolean("online",false).apply();
+            if(m.song!=null)load(m.song);
+            m.message("已关闭自动匹配");return;
         }
-        new AlertDialog.Builder(m).setTitle("允许在线匹配？")
-            .setMessage("缺少本地和内嵌歌词时，将歌名和歌手发送至 LRCLIB。服务会看到网络地址。歌词缓存在本机，可随时关闭。")
-            .setNegativeButton("取消",null).setPositiveButton("允许",(d,k)->{
-                prefs.edit().putBoolean("online",true).apply();if(m.song!=null)load(m.song);
-            }).show();
+        chooseSources(true,false);
+    }
+    void chooseSources(boolean enable,boolean once){
+        Engine job=m.song;
+        Song selected=job==null?null:job.item;
+        int initial=prefs.getInt("lyricSources",once||enable?LyricSources.ALL:1);
+        LinearLayout box=m.line(true);
+        box.setPadding(m.px(18),0,m.px(18),0);
+        CheckBox[] items=new CheckBox[LyricSources.NAMES.length];
+        for(int i=0;i<items.length;i++){
+            CheckBox item=items[i]=new CheckBox(m);
+            item.setText(LyricSources.NAMES[i]);item.setChecked((initial&(1<<i))!=0);
+            m.add(box,item,-1,42,0);
+        }
+        String why=once?"只查当前曲目。找到匹配的同步歌词才会替换已选歌词。":
+            "开启自动匹配后，缺少同步歌词时会发送歌名和歌手。手动选过的歌词优先。";
+        AlertDialog dlg=new AlertDialog.Builder(m).setTitle(once?"查找同步歌词":enable?"开启在线匹配":"歌词来源")
+            .setMessage(why+"\n所选服务会收到搜索词和网络地址。歌词只缓存在本机。")
+            .setView(box).setNegativeButton("取消",null).setPositiveButton(once?"查找":enable?"开启":"保存",null).create();
+        dlg.show();
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
+            int bits=0;
+            for(int i=0;i<items.length;i++)if(items[i].isChecked())bits|=1<<i;
+            if(bits==0){m.message("请至少选择一个歌词源");return;}
+            dlg.dismiss();
+            if(once){
+                if(job==null||m.song!=job||job.item!=selected){m.message("曲目已切换");return;}
+                if(selected.artist.trim().isEmpty()){m.message("缺少歌手，请用手动搜索");return;}
+                int v=++version,chosen=bits;
+                m.message("正在查找同步歌词…");
+                m.extras.execute(()->lookup(job,selected,v,chosen,null,true,false));
+                return;
+            }
+            SharedPreferences.Editor change=prefs.edit().putInt("lyricSources",bits);
+            if(enable)change.putBoolean("online",true);
+            change.apply();
+            if(m.song!=null)load(m.song);
+        });
     }
     void settings(){
         Engine job=m.song;
         if(job==null){m.settings(true);return;}
         Song selected=job.item;
-        m.shelf.select("本首歌词",new String[]{"手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
+        m.shelf.select("本首歌词",new String[]{"查找同步歌词","手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
             "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置"},i->{
-            if(i==5){m.settings(true);return;}
+            if(i==6){m.settings(true);return;}
             if(m.song!=job||job.item!=selected){m.message("曲目已切换，请重新打开");return;}
-            if(i==0){
-                m.shelf.input("将搜索词发送至 LRCLIB","歌名和歌手",q->{
+            if(i==0){chooseSources(false,true);return;}
+            if(i==1){
+                int sources=mask();
+                m.shelf.input("将搜索词发送至 "+LyricSources.names(sources),"歌名和歌手",q->{
                     if(m.song!=job||job.item!=selected){m.message("曲目已切换，请重新打开");return;}
-                    int v=++version;m.message("正在搜索歌词…");m.extras.execute(()->search(job,selected,v,q));
+                    int v=++version;m.message("正在搜索歌词…");
+                    m.extras.execute(()->lookup(job,selected,v,sources,q,false,false));
                 });return;
             }
-            if(i==4){cache(selected).delete();load(job);return;}
-            delta=i==3?0:delta+(i==1?200:-200);prefs.edit().putLong(key,delta).apply();refreshLabel();
+            if(i==5){
+                File file=cache(selected);
+                if(file.exists()&&!file.delete()){m.message("无法清除缓存");return;}
+                String id=file.getName();
+                forget(prefs.edit(),id).apply();
+                load(job);return;
+            }
+            delta=i==4?0:delta+(i==2?200:-200);prefs.edit().putLong(key,delta).apply();refreshLabel();
             m.message("歌词偏移 "+delta+" ms");
         });
     }

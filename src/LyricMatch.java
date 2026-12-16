@@ -30,6 +30,7 @@ final class LyricMatch {
     boolean canRetry(){
         return duration>0&&!base.isEmpty()&&!lead.isEmpty()&&(!base.equals(title)||!lead.equals(artist));
     }
+    static final int EXACT=14,SYNC=20;
     int score(String name,String credits,int seconds,boolean synced){
         String t=normalize(name),a=normalize(credits);
         if(t.isEmpty()||a.isEmpty())return -1;
@@ -41,7 +42,12 @@ final class LyricMatch {
         if(!exact&&(duration<=0||seconds<=0))return -1;
         long gap=duration>0?Math.abs(Math.round(duration/1000.0)-seconds):0;
         if(gap>(exact?4:2))return -1;
-        return 4+(exact?20:0)+(synced?10:0)-(int)gap;
+        // Only compare timing quality after title, performer and duration pass.
+        return (exact?EXACT:4)+(synced?SYNC:0)-(int)gap;
+    }
+    static boolean synchronizedText(String text){
+        Lrc parsed=Lrc.parse(text);
+        return parsed.timed&&parsed.lines.size()>1;
     }
     static String identity(String name,String credits,int seconds,String text){
         return normalize(name).toLowerCase(Locale.ROOT)+"\n"+normalize(credits).toLowerCase(Locale.ROOT)+

@@ -33,10 +33,11 @@ def apk(variant,version):
     return Path('dist')/f'LumaDSD-{variant}-{version}.apk'
 
 
-def asset(variant,version):
+def asset(variant,version,stable):
     p=apk(variant,version)
-    return dict(name=p.name,size=p.stat().st_size,digest='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest(),
-                browser_download_url=BASE+'v'+version+'/'+p.name)
+    name=apk(variant,stable).name
+    return dict(name=name,size=p.stat().st_size,digest='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest(),
+                browser_download_url=BASE+'v'+stable+'/'+name)
 
 
 def compile_check(tmp):
@@ -72,9 +73,12 @@ def main():
     args=parser.parse_args()
     latest=ElementTree.parse('AndroidManifest.xml').getroot().get('{http://schemas.android.com/apk/res/android}versionName')
     versions=[*args.previous,latest]
-    if not all(re.fullmatch(r'\d+\.\d+\.\d+',v) for v in versions):
+    if not all(re.fullmatch(r'\d+\.\d+\.\d+(?:-rc\.\d+)?',v) for v in versions):
         parser.error('Expected version numbers such as 0.9.1')
-    if versions!=sorted(set(versions),key=lambda v:tuple(map(int,v.split('.')))):
+    def version_key(v):
+        numbers,sep,rc=v.partition('-rc.')
+        return (*map(int,numbers.split('.')),not sep,int(rc or 0))
+    if versions!=sorted(set(versions),key=version_key):
         parser.error('Expected distinct earlier releases, oldest first')
     adb=[sdk/'platform-tools/adb.exe','-s',args.device]
 
@@ -87,8 +91,11 @@ def main():
         parser.error('Test package already present, leaving it untouched')
     for old in args.previous:
         run(sys.executable,'qa/check_release.py','--previous',old)
-    assets={v:asset(v,latest) for v in VARIANTS}
-    release=dict(tag_name='v'+latest,draft=False,prerelease=False,assets=[{'name':'SHA256SUMS.txt'},*assets.values()])
+    # Candidates are not offered by the updater. Exercise its path to the future stable release.
+    stable=latest.partition('-rc.')[0]
+    if stable!=latest:print('Simulated stable update metadata:',stable)
+    assets={v:asset(v,latest,stable) for v in VARIANTS}
+    release=dict(tag_name='v'+stable,draft=False,prerelease=False,assets=[{'name':'SHA256SUMS.txt'},*assets.values()])
     with tempfile.TemporaryDirectory(dir='local') as tmp:
         tmp=Path(tmp)
         compile_check(tmp)
@@ -102,7 +109,7 @@ def main():
                         raise RuntimeError('Test install failed')
                     installed=True
                     result=device('shell','am','instrument','-w','-r','-e','variant',variant,
-                                  '-e','current',version,'-e','latest',latest,'-e','seed','1' if i==0 else '0',
+                                  '-e','current',version,'-e','latest',stable,'-e','seed','1' if i==0 else '0',
                                   '-e','digest',info['digest'][7:],'-e','bytes',str(info['size']),RUNNER)
                     print(result,flush=True)
                     if 'stream=PASS ' not in result or 'FAIL' in result:

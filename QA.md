@@ -59,9 +59,11 @@ adb -s $device uninstall net.lumadsd.keys
 
 在空闲模拟器上先构建 mobile64，再执行 `python qa/build_check.py touch`。安装 `local/check-touch.apk`，执行 `adb -s $device shell am instrument -w -r net.lumadsd.touch/net.lumadsd.tv.TvKeys`。测试包只操作本包的虚构数据，不申请联网权限。它在前台点击在线曲目、合唱者、收藏列表、本地曲目和设置，检查未播放曲目的来源记录，以及取消歌曲收藏后艺术家仍然保留。应看到 Touch favorites OK 和 PASS。
 
+在关闭音频的空闲模拟器上可给上述测试附加参数 `-e retry 1`，放在测试类名之前。测试会请求音频焦点，仅播放合成的 12 秒静音 WAV。先验证停用源保留断点，再让文件暂时缺失，恢复后点「重试」，检查同步歌词、调整歌词偏移、清除故障记录。
+
 ## 跨版本数据
 
-保留待测正式包和前几版的三个 APK，先构建当前版本的 `tv64` 及调试依赖。使用没有安装过 `net.lumadsd.upcheck` 的 Android 15 模拟器。以下命令会检查正式包签名，用单独的测试包按顺序加载每版原始 DEX，核对合成的多库、加密标记、目录位置、队列、收藏、歌单、CUE 断点、歌词偏好和更新文件选择，最后卸载测试包。
+保留待测签名包和前几版的三个 APK，先构建当前版本的 `tv64` 及调试依赖。使用没有安装过 `net.lumadsd.upcheck` 的 Android 15 模拟器。以下命令会检查包签名，用单独的测试包按顺序加载每版原始 DEX，核对合成的多库、加密标记、目录位置、队列、歌曲与艺术家收藏、歌单、CUE 断点、歌词偏好和更新文件选择，最后卸载测试包。测试候选版时，用候选版的实际签名包和模拟的下一正式版更新信息验证升级判断。
 
 ```powershell
 python qa/check_upgrade.py --device $device --previous 0.7.2 0.9.1 0.9.2

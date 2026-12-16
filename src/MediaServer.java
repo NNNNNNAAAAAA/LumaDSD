@@ -71,7 +71,7 @@ final class MediaServer {
         Request.Builder b=new Request.Builder().url(url.build());
         if(jf){
             String auth="MediaBrowser Client=\"LumaDSD\", Device=\"Android\", DeviceId=\""+
-                account.getString("device")+"\", Version=\"0.9.13\"";
+                account.getString("device")+"\", Version=\"1.0.0-rc.1\"";
             if(account.has("token"))auth+=", Token=\""+account.getString("token")+"\"";
             b.header("Authorization",auth);
         }

@@ -21,12 +21,13 @@ final class Updates {
     private String ready;
     Updates(Main activity){ui=activity;}
     static int compare(String a,String b){
-        String[] x=a.split("\\."),y=b.split("\\.");
+        String[] x=a.split("[-.]"),y=b.split("[-.]");
         for(int i=0;i<3;i++){
             int diff=Integer.compare(Integer.parseInt(x[i]),Integer.parseInt(y[i]));
             if(diff!=0)return diff;
         }
-        return 0;
+        if(x.length!=5||y.length!=5)return Integer.compare(y.length,x.length);
+        return Integer.compare(Integer.parseInt(x[4]),Integer.parseInt(y[4]));
     }
     static String asset(String version){return "LumaDSD-"+Variant.NAME+"-"+version+".apk";}
     static final class Release {

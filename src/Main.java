@@ -461,7 +461,7 @@ public class Main extends Activity {
         if(song!=null)pause(!song.paused);
         else if(queue.size()>0){
             if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){message("暂时无法获取音频焦点");return;}
-            long pos=resumeMs;resumeMs=0;begin(index,pos,null);
+            begin(index,resumeMs,null);
         }
         else for(int i=0;i<entries.size();i++)if(Library.audio(entries.get(i))){choose(i);return;}
     }
@@ -474,7 +474,7 @@ public class Main extends Activity {
     void cancelWarm(){if(warm!=null)warm.cancel();warm=null;}
     void start(int at){
         if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){message("暂时无法获取音频焦点");return;}
-        resumeMs=0;begin(at,0,null);
+        begin(at,0,null);
     }
     void advance(Engine prior){
         if(prior.paused||warm==null||repeat>1||route!=prior.route||index+1>=queue.size()||warm.item!=queue.get(index+1))return;
@@ -494,7 +494,12 @@ public class Main extends Activity {
             message("请先启用此音源");if(song==null)audio.abandonAudioFocusRequest(focus);return;
         }
         Library origin=prior!=null?warm.library:selected.id.equals(queueId)&&queueLib!=null?queueLib:shelf.source(selected.id);
-        if(origin==null){message("音乐库已不可用，请检查连接");return;}
+        if(origin==null){
+            message("音乐库已不可用，请检查连接");
+            if(song==null)audio.abandonAudioFocusRequest(focus);
+            return;
+        }
+        resumeMs=0;
         if(prior==null){
             cancelWarm();
             if(song!=null)song.cancel();

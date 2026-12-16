@@ -22,7 +22,7 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+    @Override public void onCreate(Bundle b){super.onCreate(b);if(b!=null)retryFlag=b.getString("retry");start();}
     void log(String s){Bundle b=new Bundle();b.putString("stream",s+"\n");sendStatus(0,b);}
     void check(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
     void ui(Runnable r)throws Exception{
@@ -538,6 +538,37 @@ public class TvKeys extends Instrumentation {
         check(m.shelf.db.has(Index.FAV,local)&&m.shelf.db.artists().size()==1&&m.queue.isEmpty()&&m.song==null,"independent saves without playback");
         tap("设置");sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         log("Touch favorites OK");
+        until(()->m.settingsPage==null,"dismiss settings");
+        if("1".equals(retryFlag))retry(song);
+    }
+    String retryFlag;
+    void retry(Song web)throws Exception{
+        m.local.mkdirs();
+        File test=new File(m.local,"retry.wav");
+        java.nio.file.Files.deleteIfExists(test.toPath());
+        Song missing=new Song("qa","retry.wav");
+        missing.lrc="retry.lrc";
+        ui(()->{
+            m.shelf.dismissMenu();
+            m.queue.add(web);m.index=0;m.resumeMs=4100;
+            host.getSharedPreferences("sources",0).edit().putBoolean("off."+web.id,true).apply();
+            m.toggle();
+            check(m.song==null&&m.resumeMs==4100,"disabled source retained resume");
+            m.queue.set(0,missing);m.toggle();
+        });
+        until(()->m.song==null&&m.prefs.contains("lastFailure"),"read failure");
+        check(m.resumeMs==4100&&!m.prefs.getString("lastFailure","").contains(missing.path),"redacted failure with resume");
+        try(InputStream in=host.getAssets().open("retry.wav")){java.nio.file.Files.copy(in,test.toPath());}
+        java.nio.file.Files.write(new File(m.local,missing.lrc).toPath(),"[00:00]一\n[00:03]二\n[00:08]三".getBytes("UTF-8"));
+        tap("重试");
+        until(()->m.song!=null&&m.song.position()>=4100&&m.lyrics.lrc.timed,"resumed track with lyrics");
+        ui(()->{check(m.song.position()<8000,"retry position");m.pause(true);m.expand(true);});
+        tap("歌词设置");tap("歌词提前 0.2 秒");
+        until(()->m.lyrics.delta==200,"lyrics adjustment");
+        ui(()->{m.clearQueue();m.expand(false);});
+        tap("设置");tap("最近播放故障");tap("清除记录");
+        until(()->!m.prefs.contains("lastFailure"),"clear report");
+        log("Retry, resume, lyrics adjustment and failure history OK");
     }
     @Override public void onStart(){
         try{

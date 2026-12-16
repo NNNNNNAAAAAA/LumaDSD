@@ -6,7 +6,10 @@ import argparse,hashlib,os,sys,re,subprocess
 args=argparse.ArgumentParser(description=__doc__)
 args.add_argument('--previous',help='Check the package, version and signing certificate against a previous release in dist')
 previous=args.parse_args().previous
-if previous and not re.fullmatch(r'\d+\.\d+\.\d+',previous):
+def version_key(value):
+    numbers,sep,rc=value.partition('-rc.')
+    return (*map(int,numbers.split('.')),not sep,int(rc or 0))
+if previous and not re.fullmatch(r'\d+\.\d+\.\d+(?:-rc\.\d+)?',previous):
     sys.exit('Expected version in the form x.y.z')
 root=Path(__file__).resolve().parents[1]
 manifest=ElementTree.parse(root/'AndroidManifest.xml').getroot()
@@ -58,7 +61,7 @@ for name,abi in [('tv32','armeabi-v7a'),('tv64','arm64-v8a'),('mobile64','arm64-
         package='net.lumadsd.mobile' if name=='mobile64' else 'net.lumadsd.tv'
         old_code,old_key=signed_info(dist/f'LumaDSD-{name}-{previous}.apk',package,previous)
         new_code,new_key=signed_info(p,package,version)
-        if old_key!=new_key or new_code!=code or new_code<=old_code or tuple(map(int,version.split('.')))<=tuple(map(int,previous.split('.'))):
+        if old_key!=new_key or new_code!=code or new_code<=old_code or version_key(version)<=version_key(previous):
             sys.exit('Cannot upgrade '+name+' from '+previous)
         print('Upgrade verified:',name,previous,'->',version)
     digest=hashlib.sha256(p.read_bytes()).hexdigest()

@@ -67,10 +67,20 @@ def build(abi):
         with TemporaryDirectory(dir='local') as tmp:
             tv = Path('out/mobile64' if abi=='touch' else 'out/tv64-debug')
             xml=keys_manifest if abi=='keys' else keys_manifest.replace('net.lumadsd.keys','net.lumadsd.touch').replace('landscape','portrait')
+            extra=[]
+            if abi=='touch':
+                import wave
+                silence=Path(tmp)/'retry.wav'
+                with wave.open(str(silence),'wb') as wav:
+                    wav.setparams((2,2,44100,0,'NONE',''))
+                    wav.writeframes(bytes(44100*4*12))
+                extra.append((silence,'assets/retry.wav'))
+                for lib in ('libffmpeg.so','libluma.so'):
+                    extra.append((tv/'pack/lib/arm64-v8a'/lib,'lib/arm64-v8a/'+lib))
             package(Path(tmp),abi,xml,
                     [tv/'Variant.java','qa/TvKeys.java',*sorted(Path('src').glob('*.java'))],[tv/'res.zip'],
                     [('assets/bridge.js','assets/bridge.js'),
-                     (tv/'pack/lib/arm64-v8a/libsource.so','lib/arm64-v8a/libsource.so')])
+                     (tv/'pack/lib/arm64-v8a/libsource.so','lib/arm64-v8a/libsource.so'),*extra])
         return
     arch = {'tv32':'armeabi-v7a','tv64':'arm64-v8a','mobile64':'arm64-v8a'}[abi]
     with TemporaryDirectory(dir='local') as tmp:

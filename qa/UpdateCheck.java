@@ -40,12 +40,15 @@ public final class UpdateCheck extends Instrumentation {
             check(!prefs.getString("catalog","").contains(check)&&Library.crypt(catalog.entries.get(0).cipher,false).equals(check),"encrypted marker");
             check(db.has(Index.FAV,second)&&!db.has(Index.FAV,third),"favorites isolation");
             if(db.db().getVersion()>=3){
+                if(prefs.getBoolean("savedArtist",false))check("Demo".equals(db.artists().get("demo")),"upgrade kept artist");
                 db.artist("demo","Demo",true);
                 try(Index again=new Index(c)){
                     check("Demo".equals(again.artists().get("demo")),"artist persisted");
                     again.artist("demo","Demo",false);
                 }
                 check(db.artists().isEmpty()&&db.has(Index.FAV,second),"independent favorites");
+                db.artist("demo","Demo",true);
+                prefs.edit().putBoolean("savedArtist",true).commit();
             }
             check(db.list("p:夜曲").size()==2&&db.list("p:夜曲").get(1).key().equals(third.key()),"playlist order");
             check(db.list(Index.REC).size()==2&&db.list(Index.REC).get(0).key().equals(second.key()),"history");
@@ -75,6 +78,7 @@ public final class UpdateCheck extends Instrumentation {
             check(Integer.signum(Updates.compare(result.version,prev))==(v.equals(prev)?0:1),"compare");
             check(Updates.compare("0.10.0","0.9.99")>0&&Updates.compare("0.9.2","1.0.0")<0,"semver");
             reject(new JSONObject(r.toString()).put("prerelease",true),"prerelease");
+            reject(new JSONObject(r.toString()).put("tag_name","v"+v+"-rc.1"),"candidate");
             reject(new JSONObject(r.toString()).put("draft",true),"draft");
             reject(new JSONObject(r.toString()).put("tag_name","bad"),"tag");
             JSONArray list=r.getJSONArray("assets");
@@ -86,7 +90,7 @@ public final class UpdateCheck extends Instrumentation {
                     a.put(key,key.equals("size")?0:"invalid");reject(r,key);a.put(key,x);
                 }
             }
-            out.putString("stream","PASS "+prev+" "+variant+" library, queue, resume, "+name+", 7 invalid cases\n");
+            out.putString("stream","PASS "+prev+" "+variant+" library, queue, resume, "+name+", 8 invalid cases\n");
             finish(Activity.RESULT_OK,out);
         }catch(Throwable problem){
             out.putString("stream","FAIL "+problem.toString()+"\n");finish(Activity.RESULT_CANCELED,out);

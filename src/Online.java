@@ -687,7 +687,7 @@ final class Online {
             ArrayList<Choice> versions=new ArrayList<>(c.alternatives);
             versions.add(0,c);
             String[] labels=versions.stream().map(v->name(v.song.id)+" · "+v.song.album).toArray(String[]::new);
-            m.shelf.select("选择收藏版本",labels,i->favorite(versions.get(i)));
+            m.shelf.select("选择歌曲版本",labels,i->favorite(versions.get(i)));
         }else favorite(c);
     }
     private void favorite(Choice c){

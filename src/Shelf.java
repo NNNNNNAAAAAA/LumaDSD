@@ -20,6 +20,7 @@ final class Shelf {
     final ExecutorService transfer=Executors.newSingleThreadExecutor();
     volatile String scanning="",saving="";
     volatile boolean stop,stopCopy,closed;
+    private volatile WebAudio.Session copySession;
     final Set<String> obsolete=ConcurrentHashMap.newKeySet();
     long deadline;
     final Runnable alarm;
@@ -29,7 +30,7 @@ final class Shelf {
         alarm=()->{deadline=0;if(m.song!=null)m.pause(true);m.message("定时播放已暂停");};
     }
     void close(){
-        closed=stop=stopCopy=true;thumbs.close();
+        closed=stop=true;cancelCopy();thumbs.close();
         scanner.shutdownNow();transfer.shutdownNow();serial.shutdown();m.timer.removeCallbacks(alarm);
     }
     void post(Runnable r){m.runOnUiThread(()->{if(!closed)r.run();});}
@@ -151,10 +152,21 @@ final class Shelf {
         int extra=labels.size();
         if(prepare==null)Collections.addAll(labels,"添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",
             Online.is(s.id)?"在线音源设置":s.id.equals(Index.OFF)?"移除离线副本":"下载到本机");
+        int onlineDownload=labels.size();
+        if(Online.is(s.id))labels.add(saving.isEmpty()?"下载到本机":"查看下载进度");
         int tags=labels.size();
         if(s.mp3())labels.add("标签与乱码修复");
         if(list!=null)labels.add("从当前列表移除");
         select(s.title,labels.toArray(new String[0]),i->{
+            if(Online.is(s.id)&&i==onlineDownload){
+                if(!saving.isEmpty()){offline();return;}
+                new LumaDialog(m).setTitle("下载到本机？")
+                    .setMessage(s.title+"\n按当前音质保存到「曲库 → 更多 → 离线下载」。请仅保存你有权下载的音频。")
+                    .setNegativeButton("取消",null).setPositiveButton("下载",(d,n)->{
+                        if(prepare==null)download(s);else prepare.accept(()->download(s));
+                    }).show();
+                return;
+            }
             if(s.mp3()&&i==tags){inspectTags(s);return;}
             if(i==0){
                 if(fav){db.unlink(Index.FAV,s);m.message("已取消收藏歌曲");favoritesChanged();}
@@ -363,10 +375,25 @@ final class Shelf {
             finally{scanning="";post(this::changed);}
         });
     }
+    private void cancelCopy(){
+        stopCopy=true;
+        WebAudio.Session current=copySession;
+        if(current!=null)current.cancel();
+    }
     void offline(){
         if(!saving.isEmpty()){
-            new LumaDialog(m).setTitle("正在下载").setMessage(saving)
-                .setPositiveButton("查看已下载",(d,i)->copies()).setNegativeButton("取消下载",(d,i)->stopCopy=true).show();
+            WebAudio.Session current=copySession;
+            AlertDialog dialog=new LumaDialog(m).setTitle("正在下载").setMessage(saving)
+                .setPositiveButton("查看已下载",(d,i)->copies())
+                .setNegativeButton("取消下载",(d,i)->{if(current==copySession)cancelCopy();}).show();
+            Runnable tick=new Runnable(){
+                public void run(){
+                    if(!dialog.isShowing()||closed)return;
+                    if(current!=copySession||saving.isEmpty()){dialog.dismiss();return;}
+                    dialog.setMessage(saving);m.timer.postDelayed(this,400);
+                }
+            };
+            m.timer.post(tick);
         }else copies();
     }
     void copies(){menu();page.downloads();}
@@ -380,36 +407,43 @@ final class Shelf {
         }else copy(l,s);
     }
     void copy(Library lib,Song s){
-        saving=s.title;stopCopy=false;m.message("开始下载，进度可在曲库查看");
+        if(closed||!saving.isEmpty())return;
+        WebAudio.Session session=new WebAudio.Session();
+        copySession=session;stopCopy=false;
+        saving=s.title+"  ·  连接中";m.message("开始下载，进度可在曲库查看");
         transfer.execute(()->{
             String folder=UUID.nameUUIDFromBytes(s.key().getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
             File dir=new File(downloads,folder);
             File file=new File(dir,"audio."+s.format().toLowerCase(Locale.ROOT)),part=new File(dir,"audio.part");
+            boolean online=lib.online!=null,created=false;
+            BooleanSupplier cancelled=()->stopCopy||obsolete.contains(s.id)||online&&!m.online.enabled(s.id);
             try{
                 if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
+                if(online){
+                    File[] prior=dir.listFiles(f->f.isFile()&&f.getName().matches("audio\\.[a-z0-9]+")
+                        &&!f.equals(part)&&!f.getName().endsWith(".lrc"));
+                    if(prior!=null&&prior.length>0){info("已下载，请在「离线下载」查看或移除后重新下载");return;}
+                }
                 if(!file.isFile()){
-                    try(Library.Input in=lib.new Input(s.path);FileOutputStream stream=new FileOutputStream(part)){
-                        if(in.size<=0||dir.getUsableSpace()<in.size)throw new IOException();
-                        byte[] block=new byte[262144];
-                        for(long at=0;at<in.size;){
-                            if(stopCopy||obsolete.contains(s.id))throw new InterruptedIOException();
-                            int n=in.read(block,at,(int)Math.min(in.size-at,block.length));
-                            if(n<=0)throw new EOFException();
-                            stream.write(block,0,n);at+=n;saving=s.title+"  "+(int)(100.0*at/in.size)+"%";
-                        }
-                        stream.getFD().sync();
+                    try(Library.Input in=lib.new Input(s.path,online,session)){
+                        String ext=OfflineFile.write(in,in.size,part,cancelled,p->saving=s.title+"  ·  "+p+"%");
+                        if(online)file=new File(dir,"audio."+ext);
                     }
+                    if(cancelled.getAsBoolean())throw new InterruptedIOException();
                     if(!part.renameTo(file))throw new IOException();
+                    created=true;
                 }
                 Song saved=new Song(Index.OFF,folder+"/"+file.getName());
                 saved.title=s.title;saved.artist=s.artist;saved.album=s.album;saved.genre=s.genre;
                 saved.from=s.from;saved.to=s.to;saved.cue=s.cue;
-                if(!s.cue)Engine.probe(m,new Library("local","","",downloads),saved);
+                if(!s.cue&&!Engine.probe(m,new Library("local","","",downloads),saved)&&online)
+                    throw new OfflineFile.Problem("未能识别有效音频，未保存");
+                if(cancelled.getAsBoolean())throw new InterruptedIOException();
                 File cover=new File(dir,"cover.jpg");
-                if(copySide(lib,s.dir(),s.art,cover)||copyCache(Covers.cache(m,s),cover)){
+                if((!online&&copySide(lib,s.dir(),s.art,cover))||copyCache(Covers.cache(m,s),cover)){
                     saved.art="cover.jpg";thumbs.directory(new Library("local","","",downloads),saved);
                 }
-                if(copySide(lib,s.dir(),s.lrc,new File(dir,"audio.lrc")))saved.lrc="audio.lrc";
+                if(!online&&copySide(lib,s.dir(),s.lrc,new File(dir,"audio.lrc")))saved.lrc="audio.lrc";
                 File before=m.lyrics.cache(s),after=m.lyrics.cache(saved);
                 if(copyCache(before,after)){
                     String from=before.getName(),to=after.getName();
@@ -417,9 +451,15 @@ final class Shelf {
                         .putString("lyricBy."+to,m.prefs.getString("lyricBy."+from,""))
                         .putLong("offset."+to,m.prefs.getLong("offset."+from,0)).apply();
                 }
-                db.put(saved,1);info("下载完成，已加入离线下载");
-            }catch(Exception ex){info(stopCopy?"已取消下载":"下载失败，请检查连接和剩余空间");}
-            finally{part.delete();saving="";post(this::changed);}
+                if(cancelled.getAsBoolean())throw new InterruptedIOException();
+                db.put(saved,1);created=false;info("下载完成，已加入离线下载");
+            }catch(Exception ex){
+                info(stopCopy?"已取消下载":ex instanceof OfflineFile.Problem||ex instanceof WebAudio.Problem?
+                    ex.getMessage():"下载失败，请检查连接和剩余空间");
+            }finally{
+                if(created)file.delete();
+                part.delete();copySession=null;saving="";post(this::changed);
+            }
         });
     }
     boolean copyCache(File from,File to){

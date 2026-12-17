@@ -520,9 +520,9 @@ public class TvKeys extends Instrumentation {
         java.lang.reflect.Method save=Online.class.getDeclaredMethod("save",String.class,String.class,JSONObject.class);
         save.setAccessible(true);save.invoke(m.online,"web-test","",data);
         ui(()->m.sources.open("web-test"));
-        tap("在线单曲 的收藏选项");tap("收藏歌曲");
+        tap("在线单曲 的歌曲选项");tap("收藏歌曲");
         until(()->m.shelf.db.list(Index.FAV).size()==1,"saved web song");
-        tap("在线单曲 的收藏选项");tap("收藏艺术家 · 选择歌手");tap("收藏 · 罗华");
+        tap("在线单曲 的歌曲选项");tap("收藏艺术家 · 选择歌手");tap("收藏 · 罗华");
         until(()->m.shelf.db.artists().size()==1,"saved artist");
         Song song=m.shelf.db.list(Index.FAV).get(0);
         java.lang.reflect.Method read=Online.class.getDeclaredMethod("read",String.class,String.class);

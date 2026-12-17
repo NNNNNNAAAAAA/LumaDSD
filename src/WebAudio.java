@@ -110,6 +110,7 @@ final class WebAudio implements ReadAhead.Source {
         HttpUrl target=url(o.getString("url"));
         access.allow(target.host());
         Request.Builder b=new Request.Builder().url(target);
+        if(target.host().equals("api.bilibili.com"))b.header("User-Agent",PLAYER);
         requestHeaders(b,o.optJSONObject("headers"));
         String method=o.optString("method","GET");
         if(method.equals("POST")){
@@ -129,7 +130,9 @@ final class WebAudio implements ReadAhead.Source {
     private HttpUrl target;
     private Response response;
     private InputStream in;
-    private long position;
+    private long position,responseEnd;
+    private static final String PLAYER="LumaDSD/1.0 (Android; audio player)";
+    private static final long SEGMENT=1024L*1024;
     private String etag;
     private final Session network;
     long size=-1;
@@ -137,6 +140,17 @@ final class WebAudio implements ReadAhead.Source {
         HttpUrl u;
         try{u=url(link);}catch(IOException e){return link.regionMatches(true,0,"http://",0,7)?"不支持 HTTP":"非公网 HTTPS 直链";}
         return u.encodedPath().toLowerCase(Locale.ROOT).endsWith(".m3u8")?"暂不支持 HLS":"";
+    }
+    // Fixed public origin for Bilibili audio. Never forward a script-supplied referrer
+    // or carry this header over to another host on redirect.
+    static boolean audioHeaders(Request.Builder b,HttpUrl u){
+        if((u.host().endsWith(".bilivideo.com")||u.host().endsWith(".bilivideo.cn")||
+                u.host().equals("upos-hz-mirrorakam.akamaized.net"))&&
+                u.encodedPath().matches("(?i).*\\.(m4s|m4a)")){
+            b.header("Referer","https://www.bilibili.com/").header("User-Agent",PLAYER);
+            return true;
+        }
+        return false;
     }
     WebAudio(String address,Access allow)throws IOException{
         this(address,allow,new Session());
@@ -165,9 +179,12 @@ final class WebAudio implements ReadAhead.Source {
             network.check();
             access.allow(target.host());
             Request.Builder b=(fixed==null?new Request.Builder().url(target):fixed.newBuilder()).header("Accept-Encoding","identity");
-            boolean range=at>0||probe&&target.encodedPath().toLowerCase(Locale.ROOT)
-                .matches(".*\\.(mp3|flac|mp4|m4a|aac|ogg|opus|wav|dsf|dff|tak|ape)");
-            if(range)b.header("Range","bytes="+at+"-");
+            boolean segmented=fixed==null&&audioHeaders(b,target);
+            boolean range=at>0||(!first&&segmented&&size>0)||probe&&target.encodedPath().toLowerCase(Locale.ROOT)
+                .matches(".*\\.(mp3|flac|mp4|m4a|m4s|aac|ogg|opus|wav|dsf|dff|tak|ape)");
+            // Some DASH audio hosts require an explicit upper bound on every byte range.
+            long end=segmented&&range?at+Math.min(SEGMENT,size<0?SEGMENT:size-at):-1;
+            if(range)b.header("Range","bytes="+at+"-"+(end<0?"":Long.toString(end-1)));
             if(etag!=null)b.header("If-Match",etag);
             Response r=network.execute(http.newCall(b.build()));
             try{
@@ -192,14 +209,16 @@ final class WebAudio implements ReadAhead.Source {
                 if(at==0&&r.code()==200){
                     if(!first&&length!=size)throw new ReadAhead.Permanent("在线音频长度已更改，请重新播放");
                     if(first&&length>0&&"bytes".equalsIgnoreCase(r.header("Accept-Ranges")))size=length;
+                    responseEnd=size;
                 }else{
                     String span=r.header("Content-Range","");
                     if(first&&range&&r.code()==206){
                         try{size=Long.parseLong(span.substring(span.lastIndexOf('/')+1));}
                         catch(NumberFormatException ignored){}
                     }
-                    if(r.code()!=206||size<=at||!span.equals("bytes "+at+"-"+(size-1)+"/"+size)
-                            ||length>=0&&length!=size-at)
+                    responseEnd=end<0?size:Math.min(size,end);
+                    if(r.code()!=206||size<=at||!span.equals("bytes "+at+"-"+(responseEnd-1)+"/"+size)
+                            ||length>=0&&length!=responseEnd-at)
                         throw new ReadAhead.Permanent("服务器返回的音频范围不一致，请重新播放");
                 }
                 in=r.body().byteStream();position=at;response=r;return;
@@ -209,7 +228,9 @@ final class WebAudio implements ReadAhead.Source {
     }
     public int read(byte[] b,long at,int n)throws IOException{
         network.check();
-        if(position!=at||response==null)connect(at,false);
+        if(size>0&&at>=size)return -1;
+        if(position!=at||response==null||position==responseEnd)connect(at,false);
+        if(responseEnd>0)n=(int)Math.min(n,responseEnd-at);
         int count=in.read(b,0,n);
         // Fill read-ahead blocks for files. Never wait for a whole block on live streams.
         if(size>0&&count>0)while(count<n&&position+count<size){

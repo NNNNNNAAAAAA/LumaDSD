@@ -136,7 +136,7 @@ final class SourceStrip extends HorizontalScrollView {
         return more;
     }
     static void bindMore(TextView more,String title,Runnable action){
-        more.setContentDescription(title+" 的收藏选项");
+        more.setContentDescription(title+" 的歌曲选项");
         more.setOnClickListener(v->action.run());
     }
     boolean up(){

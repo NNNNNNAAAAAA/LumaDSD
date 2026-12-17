@@ -45,8 +45,37 @@ class StreamTest {
             at+=n;len-=n;
         }
     }
+    static void offline()throws Exception{
+        File part=File.createTempFile("luma-offline",".part");
+        try{
+            int[] percent={0};
+            byte[] flac="fLaC12345678".getBytes(StandardCharsets.US_ASCII);
+            assert OfflineFile.extension(flac,flac.length).equals("flac");
+            assert OfflineFile.extension("0000ftypisom".getBytes(StandardCharsets.US_ASCII),12).equals("m4a");
+            Remote src=new Remote();src.chunk=16384;
+            OfflineFile.write(src,data.length,part,()->false,p->percent[0]=p);
+            assert percent[0]==100&&Arrays.equals(data,java.nio.file.Files.readAllBytes(part.toPath()));
+            try{
+                OfflineFile.write(src,-1,part,()->false,p->{});
+                throw new AssertionError("unbounded stream accepted");
+            }catch(OfflineFile.Problem expected){}
+            percent[0]=0;
+            try{
+                OfflineFile.write(src,data.length,part,()->percent[0]>=3,p->percent[0]=p);
+                throw new AssertionError("cancelled copy succeeded");
+            }catch(InterruptedIOException expected){assert part.length()<data.length;}
+            try{
+                OfflineFile.write(new Remote(){
+                    public int read(byte[] b,long at,int n){return 0;}
+                },1024,part,()->false,p->{});
+                throw new AssertionError("truncation accepted");
+            }catch(EOFException expected){}
+        }finally{java.nio.file.Files.deleteIfExists(part.toPath());}
+        System.out.println("PASS: offline exact bytes, file headers, cancellation, unknown size, early EOF");
+    }
     public static void main(String[] args)throws Exception{
         new Random(41).nextBytes(data);
+        offline();
         assert ReadAhead.limit(B,true,1,128L<<20)==15*B;
         assert ReadAhead.limit(B,false,1,128L<<20)==30*B;
         assert ReadAhead.limit(B,false,0,128L<<20)==10*B;
@@ -190,5 +219,5 @@ with TemporaryDirectory() as tmp:
     source = Path(tmp)/'StreamTest.java'
     source.write_text(test, encoding='utf-8')
     subprocess.run(['javac','-encoding','UTF-8','-d',tmp,source,root/'src/ReadAhead.java',
-                    root/'src/TagText.java'], check=True)
+                    root/'src/TagText.java',root/'src/OfflineFile.java'], check=True)
     subprocess.run(['java','-Xmx48m','-ea','-cp',tmp,'net.lumadsd.tv.StreamTest'], check=True, timeout=90)

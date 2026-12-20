@@ -108,7 +108,13 @@ class CoreTest {
         assert l.index(4100)==2 && l.index(1000)==0;
         assert !Lrc.parse("[ar:Artist]\nHello").timed;
         Lrc.Line w=Lrc.parse("[00:01.00]<00:01.00>A<00:02.00>B<00:03.00>C").lines.get(0);
-        assert w.text.equals("ABC") && w.highlight(1500)==1 && w.highlight(2200)==2;
+        assert w.text.equals("ABC") && w.progress(1500,4000)==0.5f && w.progress(2200,4000)==1.2f;
+        Lrc karaoke=Lrc.parse(Lrc.enhanced("[1000,1200](1000,400,0)春(1800,400,0)天\n[3000,500](3000,500,0)来"));
+        Lrc.Line first=karaoke.lines.get(0);
+        assert karaoke.words && first.text.equals("春天") && first.progress(1200,3000)==0.5f;
+        assert first.progress(1600,3000)==1 && first.progress(2000,3000)==1.5f && first.progress(2400,3000)==2;
+        assert Lrc.enhanced("[1000,500]invalid").isEmpty();
+        assert Lrc.parse("[00:01]一二\n[00:02]三").lines.get(0).progress(1500,2000)==1;
         String cue="PERFORMER \"Test\"\nTITLE \"Album\"\nFILE \"音乐.wav\" WAVE\n"+
             "TRACK 01 AUDIO\nTITLE \"First\"\nINDEX 01 00:00:00\n"+
             "TRACK 02 AUDIO\nTITLE \"Second\"\nINDEX 00 01:01:00\nINDEX 01 01:02:15\n";

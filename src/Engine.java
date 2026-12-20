@@ -39,7 +39,11 @@ final class Engine implements Runnable {
     private volatile long written;
     private volatile long drainUntil;
     private int stride;
-    int pcmBits;
+    int pcmBits,pcmChannels;
+    private int lockedDevice;
+    private long outputToken;
+    private volatile boolean switching;
+    private String mapping="";
     private AudioDeviceInfo preferred;
     private boolean mixer;
     private Dop dop;
@@ -61,6 +65,10 @@ final class Engine implements Runnable {
         gate.countDown();
     }
     private final WebAudio.Session network=new WebAudio.Session();
+    void cancelForSwitch(){
+        switching=true;
+        cancel();
+    }
     void cancel(){
         cancelled=true;gate.countDown();
         network.cancel();
@@ -214,16 +222,35 @@ final class Engine implements Runnable {
         boolean raw=route==4&&codec.startsWith("dsd");
         if(route==4&&!raw){error="DoP 需要未压缩 DSD，请切回 PCM";return 0;}
         // Check after waitTurn(), including when this file was opened ahead of time.
-        // Compatibility mode never changes the source channel count or any USB mode.
-        boolean fixed=Route.fixedPcm(ui,route);
+        int mode=Route.fixedPcm(ui,route)?Route.pcmMode(ui):Route.AUTO;
+        preferred=Route.find(ui.audio,route);
+        AudioDeviceInfo hdmi=ch>2||mode==Route.FIXED_51?Route.surround(ui.audio,route,preferred):null;
+        if(mode==Route.FIXED_51){
+            if(Route.supports51(hdmi)){
+                preferred=hdmi;
+                lockedDevice=hdmi.getId();
+                mapping=ch==2?"立体声 · 仅前置左右":ch==1?"单声道 · 仅中置":
+                    ch==6?"保留原始 5.1 声道":channels(ch)+" → 5.1";
+                ch=6;
+            }else{
+                mode=Route.AUTO;
+                mapping="当前输出未确认支持 HDMI 5.1，已跟随音源";
+            }
+        }else if(mode==Route.FIXED_STEREO){
+            if(ch!=2)mapping=channels(ch)+" → 立体声";
+            ch=2;
+        }
+        if(cancelled)return 0;
+        outputToken=ui.hdmiSlot.claim(lockedDevice);
+        boolean fixed=mode!=Route.AUTO;
         int desired=fixed?48000:hz;
         while(desired>192000)desired/=2;
         if(raw)desired=hz/2;
-        preferred=Route.find(ui.audio,route);
         boolean strict=route>=3;
         if(strict&&preferred==null){error="USB DAC 不可用，请检查连接";return 0;}
-        AudioDeviceInfo hdmi=ch>2?Route.surround(ui.audio,route,preferred):null;
         AudioDeviceInfo sink=hdmi!=null?hdmi:preferred;
+        pcmChannels=ch;
+        mask=mask(ch);
         if(ch==6&&sink!=null){
             for(int m:sink.getChannelMasks())if(m==Route.SIDE_51||m==mask){mask=m;break;}
         }
@@ -245,6 +272,7 @@ final class Engine implements Runnable {
         if(fixed)choices=new int[]{AudioFormat.ENCODING_PCM_16BIT};
         if(raw)choices=new int[]{AudioFormat.ENCODING_PCM_24BIT_PACKED};
         for(AudioFormat f:Route.formats(hdmi,mask,rates,choices)){
+            if(lockedDevice!=0&&android.os.Build.VERSION.SDK_INT>=31&&!Route.listed(hdmi,f))continue;
             int sr=f.getSampleRate(),encoding=f.getEncoding();
             mask=f.getChannelMask();
             boolean fp=encoding==AudioFormat.ENCODING_PCM_FLOAT;
@@ -255,11 +283,16 @@ final class Engine implements Runnable {
                 int min=AudioTrack.getMinBufferSize(sr,mask,encoding);
                 if(min<=0)continue;
                 stride=ch*(fp?4:pcmBits/8);
-                if(previous!=null&&previous.route==route&&previous.track!=null&&previous.track.getFormat().equals(f)&&!strict){
+                if(previous!=null&&previous.route==route&&previous.lockedDevice==lockedDevice&&
+                        previous.track!=null&&previous.track.getFormat().equals(f)&&!strict){
                     base=previous.base+previous.written/previous.stride;
                     track=previous.track;previous.track=null;
                     mixer=previous.mixer;preferred=previous.preferred;previous=null;
                     transition="复用输出 · 连续播放";
+                }else if(lockedDevice!=0&&(track=ui.hdmiSlot.take(outputToken,f))!=null){
+                    releasePrior(true);
+                    held=true;
+                    transition="复用 HDMI 输出 · 固定 5.1";
                 }else{
                     releasePrior(true);
                     if(cancelled)return 0;
@@ -268,7 +301,7 @@ final class Engine implements Runnable {
                     track=new AudioTrack.Builder().setAudioAttributes(Main.ATTR).setAudioFormat(f)
                         .setBufferSizeInBytes(Math.max(min*2,sr*stride/2)).setTransferMode(AudioTrack.MODE_STREAM).build();
                     if(track.getState()!=AudioTrack.STATE_INITIALIZED)throw new IllegalStateException();
-                    if(preferred!=null&&!track.setPreferredDevice(preferred)&&strict)throw new IllegalStateException();
+                    if(preferred!=null&&!track.setPreferredDevice(preferred)&&(strict||lockedDevice!=0))throw new IllegalStateException();
                     if(strict){
                         track.play();
                         for(int n=0;n<20&&!secureRoute()&&!cancelled;n++)Thread.sleep(10);
@@ -285,7 +318,8 @@ final class Engine implements Runnable {
                 return raw?Integer.MAX_VALUE:pcmBits==16?-rate:rate;
             }catch(Exception ex){release();}
         }
-        error=strict?"没有匹配的 USB 位完美通路，已停止":fixed?"无法创建 48 kHz PCM，请关闭固定输出":
+        error=lockedDevice!=0?"无法建立 HDMI 5.1，请检查功放或切换电视 PCM 输出":
+            strict?"没有匹配的 USB 位完美通路，已停止":fixed?"无法创建 48 kHz PCM，请关闭固定输出":
             "系统无法创建 "+channels(ch)+" PCM 输出";return 0;
     }
     boolean secureRoute(){
@@ -338,7 +372,8 @@ final class Engine implements Runnable {
         String stats=a==null?"":"\n"+(library.online!=null?a.onlineStats():a.stats())+stalls();
         try{if(t!=null)stats+="\n本曲输出欠载    "+Math.max(0,t.getUnderrunCount()-initialUnderruns)+" 次";}catch(RuntimeException ignored){}
         return "音源    "+input+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
-            "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+stats+
+            "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+
+            (mapping.isEmpty()?"":"\n"+mapping)+stats+
             (mixer?"\nUSB 混音器偏好已应用":"")+(route>=3?"\n位完美通路检查已开启":"");
     }
     private void hold(){
@@ -469,8 +504,15 @@ final class Engine implements Runnable {
     private void release(){
         AudioTrack t=track;track=null;
         if(t!=null){
-            if(drainUntil==0||cancelled)try{t.pause();t.flush();}catch(RuntimeException ignored){}
-            t.release();
+            boolean reusable=lockedDevice!=0&&error==null&&(switching||(!cancelled&&drainUntil!=0));
+            try{
+                if(drainUntil==0||cancelled){t.pause();t.flush();}
+                if(reusable){
+                    t.stop();t.flush();
+                    reusable=t.getPlaybackHeadPosition()==0;
+                }
+            }catch(RuntimeException ignored){reusable=false;}
+            if(!reusable||!ui.hdmiSlot.park(outputToken,t,ui.timer))t.release();
         }
         if(mixer){Route.clear(ui.audio,preferred);mixer=false;}
     }

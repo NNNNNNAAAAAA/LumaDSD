@@ -6,7 +6,7 @@ import android.view.*;
 import android.graphics.*;
 import android.os.*;
 import android.text.*;
-import android.text.style.*;
+import android.animation.ValueAnimator;
 import android.widget.*;
 import java.util.*;
 import java.io.*;
@@ -21,7 +21,89 @@ final class Lyrics {
     final BaseAdapter rows;
     Lrc lrc=new Lrc();
     long delta,origin,hold,point;
-    int current=-1,highlight=-1;
+    int current=-1;
+    private int movement;
+    private ValueAnimator slide;
+    private static final String[] STYLES={"跟随时间轴","模拟逐字","整句高亮"};
+    int style(){return Math.max(0,Math.min(2,prefs.getInt("lyricStyle",0)));}
+    String styleName(){return STYLES[style()];}
+    void chooseStyle(){
+        new LumaDialog(m).setTitle("歌词跟唱").setSingleChoiceItems(STYLES,style(),(d,i)->{
+            prefs.edit().putInt("lyricStyle",i).apply();
+            d.dismiss();rows.notifyDataSetChanged();hold=1;
+            if(!lrc.lines.isEmpty())refreshLabel();
+            if(i==1)m.message("缺少逐字时间时按句长估算，可能与演唱有偏差");
+        }).setNegativeButton("取消",null).show();
+    }
+
+    // Keep the text layout stable. Only the current row paints a second, clipped
+    // pass over the glyphs, using the audio clock even after a pause or seek.
+    final class LyricRow extends TextView {
+        int index=-1,ink;
+        boolean sweep;
+        final Path sung=new Path();
+        LyricRow(){
+            super(Lyrics.this.m);
+            setGravity(Gravity.CENTER);setPadding(m.px(5),m.px(8),m.px(5),m.px(8));
+        }
+        void bind(int i,boolean fade){
+            boolean same=index==i;
+            index=i;
+            Lrc.Line line=lrc.lines.get(i);
+            boolean active=i==current;
+            ink=prefs.getInt("lyricColor",Main.PEACH);
+            int mode=style();
+            sweep=active&&mode!=2&&(mode==1||!line.spans.isEmpty());
+            if(!line.text.contentEquals(getText()))setText(line.text);
+            setTextSize(0,m.px(prefs.getInt("lyricSize",Main.PHONE?17:22)));
+            int color=active?(sweep?0xffcad5dc:ink):Main.MUTED;
+            animate().cancel();
+            if(fade&&same){
+                setAlpha(0.76f);
+                animate().alpha(1f).setDuration(240).start();
+            }else setAlpha(1f);
+            setTextColor(color);
+            invalidate();
+        }
+        @Override protected void onDraw(Canvas canvas){
+            super.onDraw(canvas);
+            Layout layout=getLayout();
+            if(!sweep||index!=current||index<0||index>=lrc.lines.size()||layout==null)return;
+            Engine job=m.song;
+            long now=(job==null?point:job.position()+delta+origin)+lrc.offset;
+            long next=index+1<lrc.lines.size()?lrc.lines.get(index+1).at:Long.MAX_VALUE;
+            Lrc.Line line=lrc.lines.get(index);
+            float edge=line.progress(now,next);
+            if(job!=null&&m.resumed&&!job.paused&&!job.buffering&&edge<line.text.length()&&now<next)
+                postInvalidateOnAnimation();
+            if(edge<=0)return;
+            sung.rewind();
+            for(int n=0;n<layout.getLineCount();n++){
+                int start=layout.getLineStart(n),end=layout.getLineVisibleEnd(n);
+                if(edge<=start)break;
+                float left=layout.getLineLeft(n),right=layout.getLineRight(n);
+                if(edge<end){
+                    int a=(int)edge,b=a+1;
+                    if(a>start&&Character.isLowSurrogate(line.text.charAt(a)))a--;
+                    if(b<end&&Character.isLowSurrogate(line.text.charAt(b)))b++;
+                    boolean rtl=layout.getParagraphDirection(n)<0;
+                    float x=layout.getPrimaryHorizontal(a);
+                    float y=b==end?(rtl?left:right):layout.getPrimaryHorizontal(b);
+                    float bound=x+(y-x)*(edge-a)/(b-a);
+                    if(rtl)left=bound;else right=bound;
+                }
+                sung.addRect(left,layout.getLineTop(n),right,layout.getLineBottom(n),Path.Direction.CW);
+            }
+            int save=canvas.save();
+            canvas.translate(getTotalPaddingLeft(),getTotalPaddingTop());
+            canvas.clipPath(sung);
+            int old=getPaint().getColor();
+            getPaint().setColor(ink);
+            layout.draw(canvas);
+            getPaint().setColor(old);
+            canvas.restoreToCount(save);
+        }
+    }
     volatile int version;
     String key="",source="";
     Lyrics(Main m){
@@ -38,26 +120,15 @@ final class Lyrics {
         if(!Main.PHONE){m.gap(top,8);m.add(top,m.button("返回列表",()->m.expand(false)),82,36,0);}
         list=new ListView(m);list.setDivider(null);list.setVerticalScrollBarEnabled(false);
         list.setSelector(new android.graphics.drawable.ColorDrawable(0x44385463));
-        list.setOnTouchListener((v,e)->{hold=SystemClock.uptimeMillis()+3500;return false;});
-        list.setOnKeyListener((v,k,e)->{if(k==19||k==20)hold=SystemClock.uptimeMillis()+4500;return false;});
+        list.setOnTouchListener((v,e)->{stopSlide();hold=SystemClock.uptimeMillis()+3500;return false;});
+        list.setOnKeyListener((v,k,e)->{if(k==19||k==20){stopSlide();hold=SystemClock.uptimeMillis()+4500;}return false;});
         rows=new BaseAdapter(){
             public int getCount(){return lrc.lines.size();}
             public Object getItem(int i){return lrc.lines.get(i);}
             public long getItemId(int i){return i;}
             public View getView(int i,View old,ViewGroup parent){
-                TextView v=old==null?new TextView(m):(TextView)old;
-                int size=prefs.getInt("lyricSize",Main.PHONE?17:22);
-                boolean on=i==current;
-                int ink=prefs.getInt("lyricColor",Main.PEACH);
-                v.setGravity(Gravity.CENTER);v.setPadding(m.px(5),m.px(8),m.px(5),m.px(8));
-                v.setTextSize(0,m.px(size));v.setTypeface(null,on?Typeface.BOLD:Typeface.NORMAL);
-                v.setTextColor(on?ink:Main.MUTED);
-                Lrc.Line line=lrc.lines.get(i);
-                if(on&&!line.spans.isEmpty()){
-                    SpannableString s=new SpannableString(line.text);
-                    if(highlight>=0&&highlight<s.length())s.setSpan(new ForegroundColorSpan(Main.PAPER),highlight,s.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    v.setText(s);
-                }else v.setText(line.text);
+                LyricRow v=old==null?new LyricRow():(LyricRow)old;
+                v.setTranslationY(0);v.bind(i,false);
                 return v;
             }
         };
@@ -70,41 +141,68 @@ final class Lyrics {
         });
     }
     void reset(){
-        version++;lrc=new Lrc();current=highlight=-1;key="";origin=delta=hold=0;
+        stopSlide();version++;lrc=new Lrc();current=-1;key="";origin=delta=hold=0;
         label.setText("正在查找歌词…");rows.notifyDataSetChanged();
     }
     private void repaint(int line){
         if(line<0||line>=lrc.lines.size())return;
         View v=list.getChildAt(line-list.getFirstVisiblePosition());
-        if(v!=null)rows.getView(line,v,list);
+        if(v!=null)((LyricRow)v).bind(line,true);
+    }
+    private void shift(float amount){
+        for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setTranslationY(amount);
+    }
+    private void stopSlide(){
+        movement++;
+        if(slide!=null){slide.cancel();slide=null;shift(0);}
     }
     private void center(boolean adjacent){
-        int target=Math.max(0,list.getHeight()/2-m.px(26));
         View row=list.getChildAt(current-list.getFirstVisiblePosition());
-        // Never animate through the entire song on load, seek or focus changes.
-        if(adjacent&&row!=null&&!list.hasFocus())
-            list.smoothScrollBy(row.getTop()-target,200);
-        else list.setSelectionFromTop(current,target);
+        float before=row==null?0:row.getY();
+        int target=Math.max(0,(list.getHeight()-(row==null?m.px(52):row.getHeight()))/2);
+        stopSlide();
+        // Move the D-pad selection and the viewport together. Animate only the
+        // measured displacement after ListView has clamped the first/last rows.
+        list.setSelectionFromTop(current,target);
+        if(!adjacent||row==null||!ValueAnimator.areAnimatorsEnabled())return;
+        int token=movement;
+        list.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            public boolean onPreDraw(){
+                list.getViewTreeObserver().removeOnPreDrawListener(this);
+                if(token!=movement||hold!=0)return true;
+                View now=list.getChildAt(current-list.getFirstVisiblePosition());
+                if(now==null)return true;
+                float distance=before-now.getTop();
+                if(Math.abs(distance)<1||Math.abs(distance)>list.getHeight()/2f)return true;
+                shift(distance);
+                slide=ValueAnimator.ofFloat(distance,0);
+                slide.setDuration(380);
+                slide.setInterpolator(new android.view.animation.PathInterpolator(.22f,.7f,.25f,1f));
+                slide.addUpdateListener(a->shift((Float)a.getAnimatedValue()));
+                slide.start();
+                return true;
+            }
+        });
     }
     void update(long pos){
-        if(!lrc.timed||panel.getVisibility()!=View.VISIBLE)return;
+        if(!lrc.timed||!panel.isShown())return;
         point=pos+delta+origin;
         int line=lrc.index(point);
-        int h=line<0?-1:lrc.lines.get(line).highlight(point+lrc.offset);
         int previous=current;
         boolean scroll=line!=previous;
-        if(scroll||highlight!=h){
-            current=line;highlight=h;
-            // A full adapter refresh lets a TV ListView restore its old selection
-            // (often row zero) on every word. Only rebind the affected views.
-            if(scroll)repaint(previous);
+        if(scroll){
+            current=line;
+            repaint(previous);
             repaint(line);
+        }else{
+            View active=list.getChildAt(line-list.getFirstVisiblePosition());
+            if(active!=null&&((LyricRow)active).sweep)active.invalidate();
         }
         boolean follow=hold>0&&SystemClock.uptimeMillis()>=hold;
         if(follow)hold=0;
         if(hold!=0||(!scroll&&!follow))return;
         if(line>=0)center(!follow&&previous>=0&&line==previous+1);
-        else if(previous>=0)list.setSelectionFromTop(0,0);
+        else if(previous>=0){stopSlide();list.setSelectionFromTop(0,0);}
     }
     File cache(Song s){
         return new File(m.getFilesDir(),UUID.nameUUIDFromBytes(s.key().getBytes(StandardCharsets.UTF_8))+".lrc");
@@ -123,7 +221,7 @@ final class Lyrics {
         Lrc parsed=Lrc.parse(convert(raw));
         m.post(job,()->{
             if(version!=v)return;
-            lrc=parsed;current=highlight=-1;origin=base;hold=0;
+            stopSlide();lrc=parsed;current=-1;origin=base;hold=0;
             source=parsed.lines.isEmpty()?(raw.isEmpty()?labelText:"暂无歌词"):labelText+(parsed.timed?"":" · 纯文本");
             refreshLabel();rows.notifyDataSetChanged();
             if(!Main.PHONE&&parsed.lines.isEmpty()&&panel.getVisibility()==View.VISIBLE)m.expand(false);
@@ -132,7 +230,10 @@ final class Lyrics {
             if(current<0)list.setSelectionFromTop(0,0);
         });
     }
-    void refreshLabel(){label.setText(source+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms"));}
+    void refreshLabel(){
+        String kind=!lrc.timed||style()==2?"":lrc.words?" · 逐字":style()==1?" · 模拟逐字":"";
+        label.setText(source+kind+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms"));
+    }
     final LyricSources providers=new LyricSources();
     // Recheck plain-text caches once when the matching rules change.
     private static final int MATCH_REVISION=2<<8;
@@ -231,7 +332,7 @@ final class Lyrics {
                 String[] names=new String[hits.size()];
                 for(int i=0;i<names.length;i++){
                     LyricSources.Hit h=hits.get(i);
-                    names[i]=(h.timed?"同步":"纯文本")+" · "+h.source+"  "+m.time(h.seconds*1000L)+"\n"+h.name+" · "+h.artist;
+                    names[i]=(h.words?"逐字":h.timed?"同步":"纯文本")+" · "+h.source+"  "+m.time(h.seconds*1000L)+"\n"+h.name+" · "+h.artist;
                 }
                 m.shelf.select(error.isEmpty()?"选择歌词版本":error,names,i->
                     m.extras.execute(()->save(job,s,v,hits.get(i),true,true)));

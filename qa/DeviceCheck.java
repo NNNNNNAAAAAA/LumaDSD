@@ -124,11 +124,38 @@ public final class DeviceCheck extends Instrumentation {
             f.setLength(0);f.write(w.array());f.setLength(data+44L);
         }
     }
+    private void hdmiSwitch()throws Exception{
+        host.route=1;
+        host.prefs.edit().putInt("tvPcmMode",Route.FIXED_51).apply();
+        File dir=host.getFilesDir();
+        Library lib=new Library("local","","",dir);
+        int i=0;
+        try{
+            for(int[] spec:new int[][]{{6,96000},{6,44100},{2,192000},{1,48000},{6,48000}}){
+                int ch=spec[0],rate=spec[1],data=ch*rate*2;
+                ByteBuffer w=ByteBuffer.allocate(44+data).order(ByteOrder.LITTLE_ENDIAN);
+                w.putInt(0x46464952).putInt(data+36).putInt(0x45564157).putInt(0x20746d66);
+                w.putInt(16).putShort((short)1).putShort((short)ch).putInt(rate).putInt(data);
+                w.putShort((short)(2*ch)).putShort((short)16).putInt(0x61746164).putInt(data);
+                for(int n=0;n<rate;n++)for(int c=1;c<=ch;c++)
+                    w.putShort((short)(5000*Math.sin(2*Math.PI*100*c*n/rate)));
+                String path="Matrix"+(++i)+".wav";
+                try(FileOutputStream file=new FileOutputStream(new File(dir,path))){file.write(w.array());}
+                // isMusicActive can outlive the just-stopped track by several mixer cycles.
+                for(int wait=0;i>1&&wait<50&&host.audio.isMusicActive();wait++)Thread.sleep(100);
+                play(lib,new Song("test",path),i,0,0,0);
+                String expected=ch==6?"123456":ch==2?"120000":"001000";
+                if(!expected.equals(host.markers()))throw new AssertionError("matrix "+i);
+            }
+            log("All five formats shared one 48 kHz PCM16 5.1 track");
+        }finally{host.hdmiSlot.clear();host.prefs.edit().remove("tvPcmMode").apply();}
+    }
     private void runCases()throws Exception{
         String mode=args.getString("mode","local");
         int loops=number("loops",1,48),stop=number("stop",0,200),jump=number("jump",0,170);
         int resume=number("resume",0,175000);
         host=new Main(getTargetContext(),this);
+        if(mode.equals("hdmiswitch")){hdmiSwitch();return;}
         boolean fixed=number("pcm48",0,1)==1;
         host.prefs.edit().putBoolean("tvPcm48",fixed).apply();
         for(int route=0;route<=4;route++)
@@ -245,6 +272,7 @@ final class LumaDialog extends android.app.AlertDialog.Builder {
 
 /** Minimal non-UI host for the production engine. Never forwards decoded samples to the speaker. */
 final class Main extends ContextWrapper {
+    final Route.HdmiSlot hdmiSlot=new Route.HdmiSlot();
     static final AudioAttributes ATTR=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
     final DeviceCheck check;
@@ -318,14 +346,20 @@ final class Main extends ContextWrapper {
         }
     }
     String time(long ms){return ""+ms;}
+    private AudioTrack shared;
     void playing(String in,String out,byte[] image){
+        boolean matrix=song.path.startsWith("Matrix");
+        if(matrix){
+            if(shared!=null&&shared!=song.track)throw new IllegalStateException("HDMI track reopened");
+            shared=song.track;
+        }
         if(Route.fixedPcm(this,route)){
             if(song.rate!=48000||song.pcmBits!=16||
-                song.track.getChannelCount()!=(song.path.startsWith("Surround.")?6:2))
+                song.track.getChannelCount()!=(matrix||song.path.startsWith("Surround.")?6:2))
                 throw new IllegalStateException("PCM format or channel count");
         }
         if(!song.path.startsWith("Position"))check.log("format="+in+" => "+out);
-        if(song.item.path.startsWith("Surround."))lanes=new float[6][song.rate/10];
+        if(matrix||song.item.path.startsWith("Surround."))lanes=new float[6][song.rate/10];
     }
     void finished(String error,long at,String report){failure=error;retry=at;this.report=report;done=true;}
     void mutedStart(AudioTrack t){

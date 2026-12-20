@@ -51,7 +51,7 @@ final class LyricSources {
     }
     static final class Hit {
         final String name,artist,text,source;
-        final boolean timed,direct;
+        final boolean timed,direct,words;
         final int seconds,score;
         Hit(String name,String artist,int seconds,String text,int provider,LyricMatch match){
             this(name,artist,seconds,text,provider,match,false);
@@ -60,7 +60,9 @@ final class LyricSources {
             this.name=name;this.artist=artist;this.seconds=seconds;this.text=text;
             this.direct=direct;
             source=NAMES[provider];
-            timed=LyricMatch.synchronizedText(text);
+            Lrc parsed=Lrc.parse(text);
+            timed=parsed.timed&&parsed.lines.size()>1;
+            words=parsed.words;
             score=direct?LyricMatch.EXACT+1+(timed?LyricMatch.SYNC:0):match.score(name,artist,seconds,timed);
         }
     }
@@ -69,7 +71,7 @@ final class LyricSources {
         int failed;
         void merge(List<Hit> items){
             items.sort(Comparator.comparing((Hit h)->!h.timed)
-                    .thenComparingInt(h->-h.score).thenComparing(h->h.source));
+                    .thenComparingInt(h->-h.score).thenComparing(h->!h.words).thenComparing(h->h.source));
             Set<String> seen=new HashSet<>();
             for(Hit h:items)if(seen.add(LyricMatch.identity(h.name,h.artist,h.seconds,h.text)))hits.add(h);
         }
@@ -231,6 +233,17 @@ final class LyricSources {
             }
         }
         String neteaseText(long id)throws Exception{
+            try{
+                JSONObject v1=new JSONObject(get("https://music.163.com/api/song/lyric/v1?id="+id+
+                    "&lv=-1&kv=-1&tv=-1&yv=-1&rv=-1&ytv=-1&yrv=-1"));
+                JSONObject yrc=v1.optJSONObject("yrc"),normal=v1.optJSONObject("lrc");
+                if(yrc!=null){
+                    String enhanced=Lrc.enhanced(yrc.optString("lyric",""));
+                    if(!enhanced.isEmpty()&&LyricMatch.usable(enhanced,match.duration))return enhanced;
+                }
+                if(normal!=null&&!normal.isNull("lyric")&&LyricMatch.synchronizedText(normal.optString("lyric")))
+                    return normal.optString("lyric");
+            }catch(IOException|JSONException ignored){/* Fall back to the line-timed endpoint. */}
             JSONObject body=new JSONObject(get("https://music.163.com/api/song/lyric?id="+id+"&lv=1&kv=1&tv=-1"));
             if(body.optInt("code")!=200)throw new IOException();
             JSONObject lrc=body.optJSONObject("lrc");

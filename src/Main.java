@@ -50,6 +50,7 @@ public class Main extends Activity {
     final ExecutorService browser=Executors.newFixedThreadPool(2),player=Executors.newFixedThreadPool(2);
     final ExecutorService localBrowser=Executors.newSingleThreadExecutor();
     final Handler timer=new Handler(Looper.getMainLooper());
+    final Route.HdmiSlot hdmiSlot=new Route.HdmiSlot();
     Library.Folder current;
     Engine song;
     ListView list;
@@ -335,6 +336,7 @@ public class Main extends Activity {
     }
     boolean atRoot(){return catalog==null||catalog.active==null||dir.equals(catalog.active.root);}
     void clearQueue(){
+        hdmiSlot.clear();
         cancelWarm();if(song!=null)song.cancel();
         lyrics.reset();shelf.serial.execute(()->shelf.db.queue(Collections.emptyList()));
         song=null;queue.clear();queueLib=null;queueId=null;playingFile="";playingDir="";resumeMs=0;index=0;
@@ -507,7 +509,7 @@ public class Main extends Activity {
         resumeMs=0;
         if(prior==null){
             cancelWarm();
-            if(song!=null)song.cancel();
+            if(song!=null)song.cancelForSwitch();
             song=new Engine(this,origin,selected);song.begin(null,resume);
         }else{
             song=warm;warm=null;prior.handoff(song);
@@ -559,6 +561,7 @@ public class Main extends Activity {
             if(repeat==3&&queue.size()>1){start((index+1+new Random().nextInt(queue.size()-1))%queue.size());return;}
             if(index+1<queue.size()||repeat!=0){step(1);return;}
         }
+        hdmiSlot.clear();
         audio.abandonAudioFocusRequest(focus);getWindow().clearFlags(128);
         // The UI timer is suspended while locked. Commit the last position here as
         // there is no longer a playing Engine for the next onResume() to query.
@@ -627,8 +630,9 @@ public class Main extends Activity {
         if(song!=null)song.trim();
         if(shelf!=null)shelf.thumbs.trim();
     }
-    protected void onStop(){super.onStop();if(!PHONE&&song!=null)pause(true);}
+    protected void onStop(){super.onStop();hdmiSlot.clear();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){
+        hdmiSlot.clear();
         if(sources!=null)sources.clearHome();
         if(online!=null)online.close();
         if(lyrics!=null)lyrics.providers.close();

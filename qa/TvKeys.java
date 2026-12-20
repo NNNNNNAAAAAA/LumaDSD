@@ -155,6 +155,17 @@ public class TvKeys extends Instrumentation {
     int y(ListView list)throws Exception{
         int[] v={0};ui(()->v[0]=list.getSelectedView().getTop());return v[0];
     }
+    int sungPixels(Lyrics lyrics,long position){
+        lyrics.update(position);
+        View row=lyrics.list.getChildAt(0);
+        Bitmap frame=Bitmap.createBitmap(row.getWidth(),row.getHeight(),Bitmap.Config.ARGB_8888);
+        row.draw(new Canvas(frame));
+        int[] pixels=new int[frame.getWidth()*frame.getHeight()];
+        frame.getPixels(pixels,0,frame.getWidth(),0,0,frame.getWidth(),frame.getHeight());
+        int count=0;
+        for(int p:pixels)if(p==Main.PEACH)count++;
+        frame.recycle();return count;
+    }
     void lyricScroll()throws Exception{
         Lyrics lyrics=m.lyrics;
         ListView list=lyrics.list;
@@ -193,7 +204,17 @@ public class TvKeys extends Instrumentation {
         until(()->list.getFirstVisiblePosition()>125&&list.getLastVisiblePosition()>=147,"resume lyrics");
         ui(()->lyrics.update(2000));
         until(()->list.getFirstVisiblePosition()<=2,"backward seek");
-        ui(()->{m.expand(false);lyrics.reset();});
+        ui(()->{
+            lyrics.reset();
+            lyrics.lrc=Lrc.parse("[00:01]<00:01>AAAA<00:02>BBBB<00:03>\n[00:04]next");
+            lyrics.rows.notifyDataSetChanged();lyrics.update(1000);
+        });
+        until(()->list.getChildCount()==2,"karaoke layout");
+        ui(()->{
+            int start=sungPixels(lyrics,1000),half=sungPixels(lyrics,1500),full=sungPixels(lyrics,2000);
+            check(start==0&&half>start&&full>half&&sungPixels(lyrics,1500)==half,"karaoke fill and rewind "+start+"/"+half+"/"+full);
+            m.expand(false);lyrics.reset();
+        });
         log("Lyrics follow, manual hold and seek OK");
     }
     int lowest=Integer.MAX_VALUE;

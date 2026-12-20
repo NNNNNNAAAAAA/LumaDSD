@@ -5,8 +5,55 @@ import android.os.Build;
 import java.util.*;
 
 final class Route {
+    // Per player, never shared across activities. A decoder may return a stopped
+    // track only until another decoder claims the output or the UI closes it.
+    static final class HdmiSlot {
+        private AudioTrack idle;
+        private int deviceId;
+        private long generation;
+        synchronized long claim(int device){
+            if(idle!=null&&(device==0||device!=deviceId))clear();
+            deviceId=device;
+            return ++generation;
+        }
+        synchronized AudioTrack take(long token,AudioFormat format){
+            if(token!=generation||idle==null)return null;
+            AudioTrack t=idle;idle=null;
+            if(t.getState()==AudioTrack.STATE_INITIALIZED&&format.equals(t.getFormat()))return t;
+            t.release();return null;
+        }
+        synchronized boolean park(long token,AudioTrack t,android.os.Handler timer){
+            if(token!=generation||deviceId==0||idle!=null)return false;
+            idle=t;
+            if(timer.postDelayed(()->expire(token),8000))return true;
+            idle=null;return false;
+        }
+        private synchronized void expire(long token){
+            if(token==generation&&idle!=null)clear();
+        }
+        synchronized void clear(){
+            generation++;
+            if(idle!=null){idle.release();idle=null;}
+        }
+    }
+    static final int AUTO=0,FIXED_RATE=1,FIXED_51=2,FIXED_STEREO=3;
+    static final String[] pcmModes={"跟随音源","48 kHz · 原声道","48 kHz · 固定 5.1","48 kHz · 固定立体声"};
+    static int pcmMode(Main m){
+        int mode=m.prefs.getInt("tvPcmMode",m.prefs.getBoolean("tvPcm48",false)?FIXED_RATE:AUTO);
+        return mode>=0&&mode<pcmModes.length?mode:AUTO;
+    }
     static boolean fixedPcm(Main m,int route){
-        return (route==0||route==1)&&m.prefs.getBoolean("tvPcm48",false);
+        return (route==0||route==1)&&pcmMode(m)!=AUTO;
+    }
+    static boolean supports51(AudioDeviceInfo d){
+        if(d==null||!hdmi(d))return false;
+        if(Build.VERSION.SDK_INT<31)return (has(d.getChannelMasks(),AudioFormat.CHANNEL_OUT_5POINT1)||
+            has(d.getChannelMasks(),SIDE_51))&&has(d.getSampleRates(),48000)&&has(d.getEncodings(),AudioFormat.ENCODING_PCM_16BIT);
+        for(int mask:new int[]{AudioFormat.CHANNEL_OUT_5POINT1,SIDE_51}){
+            if(listed(d,new AudioFormat.Builder().setChannelMask(mask).setSampleRate(48000)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()))return true;
+        }
+        return false;
     }
     static boolean usb(AudioDeviceInfo d){
         return d.getType()==AudioDeviceInfo.TYPE_USB_DEVICE||d.getType()==AudioDeviceInfo.TYPE_USB_HEADSET;
@@ -179,7 +226,7 @@ final class Route {
     static String[] modes={"系统自动","优先 HDMI 多声道","优先 USB DAC · PCM","USB 位完美模式 · PCM","USB DoP · 仅限兼容 DAC"};
     private static String content(Main m){
         String details=m.song==null?"尚未播放":m.song.details();
-        String pref=modes[m.route]+(fixedPcm(m,m.route)?" · 固定 48 kHz / 16 bit":"");
+        String pref=modes[m.route]+(fixedPcm(m,m.route)?" · "+pcmModes[pcmMode(m)]:"");
         return details+"\n\n输出偏好    "+pref+"\n实际功放输入请在接收端确认。切换偏好对下一次选曲生效。";
     }
     static void menu(Main m){

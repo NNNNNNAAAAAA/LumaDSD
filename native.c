@@ -15,7 +15,7 @@ typedef struct {
     jmethodID read,write;
     jbyteArray array;
     int64_t size, offset;
-    int channels, bytes, packed;
+    int channels, rendered, bytes, packed;
     int64_t skip;
     uint8_t *pcm;
     unsigned allocated;
@@ -47,7 +47,7 @@ static int send_pcm(Audio *a,AVFrame *f){
     int count=swr_get_out_samples(a->swr,in);
     if(count<0 || count>4194304)return AVERROR_INVALIDDATA;
     if(!count)return 0;
-    av_fast_malloc(&a->pcm,&a->allocated,(size_t)count*a->channels*a->bytes);
+    av_fast_malloc(&a->pcm,&a->allocated,(size_t)count*a->rendered*a->bytes);
     if(!a->pcm)return AVERROR(ENOMEM);
     int got=swr_convert(a->swr,&a->pcm,count,f?(const uint8_t**)f->extended_data:NULL,in);
     if(got<=0)return got;
@@ -55,8 +55,21 @@ static int send_pcm(Audio *a,AVFrame *f){
     int drop=(int)FFMIN(a->skip,got);
     a->skip-=drop;
     if(drop==got)return got;
-    uint8_t *start=a->pcm+drop*a->channels*a->bytes;
-    int samples=(got-drop)*a->channels;
+    // Keep stereo exactly on FL/FR and mono on C. Pad after resampling and
+    // dithering so the other lanes remain digital silence, including after seek.
+    if(a->rendered==6 && a->channels<=2){
+        int16_t *src=(int16_t*)a->pcm;
+        for(int i=got-1;i>=drop;--i){
+            int16_t left=src[i*a->channels],right=a->channels==2?src[i*2+1]:0;
+            int16_t *dst=src+i*6;
+            dst[0]=a->channels==2?left:0;
+            dst[1]=right;
+            dst[2]=a->channels==1?left:0;
+            dst[3]=dst[4]=dst[5]=0;
+        }
+    }
+    uint8_t *start=a->pcm+drop*a->rendered*a->bytes;
+    int samples=(got-drop)*a->rendered;
     // swr emits native little-endian S32. Android packed 24-bit takes the top three bytes.
     if(a->packed){
         for(int i=0;i<samples;i++){
@@ -173,6 +186,17 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
     if((*e)->ExceptionCheck(e)||!rate){err=AVERROR_EXIT;goto done;}
     int dop=rate==INT_MAX;
     int pcm=(*e)->GetIntField(e,job,(*e)->GetFieldID(e,cls,"pcmBits","I"));
+    // Source channel count stays unchanged for DSD byte offsets and DoP.
+    a.rendered=(*e)->GetIntField(e,job,(*e)->GetFieldID(e,cls,"pcmChannels","I"));
+    if(a.rendered!=a.channels){
+        if(dop || rate!=-48000 || pcm!=16 || (a.rendered!=2 && a.rendered!=6)){
+            err=AVERROR_INVALIDDATA;goto done;
+        }
+        if(a.rendered!=6 || a.channels>2){
+            av_channel_layout_uninit(&layout);
+            av_channel_layout_default(&layout,a.rendered);
+        }
+    }
     a.packed=pcm==24&&!dop;
     jmethodID dsd=(*e)->GetMethodID(e,cls,"dsd","(Ljava/nio/ByteBuffer;IZZ)I");
     if(dop)rate=dec->sample_rate/2;

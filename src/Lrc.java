@@ -7,8 +7,10 @@ final class Lrc {
     static final Pattern TIME=Pattern.compile("\\[(\\d{1,4}):(\\d{2})(?:[.:](\\d{1,3}))?\\]");
     static final Pattern WORD=Pattern.compile("<(\\d{1,4}):(\\d{2})(?:[.:](\\d{1,3}))?>");
     static final Pattern OFFSET=Pattern.compile("(?i)\\[offset:\\s*([+-]?\\d{1,8})\\]");
+    private static final Pattern YROW=Pattern.compile("^\\[(\\d{1,9}),(\\d{1,8})\\]");
+    private static final Pattern YWORD=Pattern.compile("\\((\\d{1,9}),(\\d{1,8}),\\d+\\)");
     final ArrayList<Line> lines=new ArrayList<>();
-    boolean timed;
+    boolean timed,words;
     long offset;
     static long ms(Matcher m){
         String fraction=m.group(3);
@@ -30,10 +32,55 @@ final class Lrc {
             }
             text=sb.append(body.substring(last)).toString();
         }
-        int highlight(long pos){
+        // Fractional UTF-16 boundary. Equal character offsets preserve silent gaps.
+        float progress(long pos,long nextLine){
+            int end=text.indexOf('\n');
+            if(end<0)end=text.length();
+            if(spans.isEmpty()){
+                long duration=Math.min(nextLine-at,Math.min(8000,Math.max(1200,end*360)));
+                return end*fraction(pos-at,duration);
+            }
+            Map.Entry<Long,Integer> start=spans.floorEntry(pos);
+            if(start==null)return 0;
             Map.Entry<Long,Integer> next=spans.higherEntry(pos);
-            return next==null?text.length():next.getValue();
+            int from=start.getValue(),to=next==null?Math.max(end,from):next.getValue();
+            long until=next==null?Math.min(nextLine,start.getKey()+500):next.getKey();
+            return from+(to-from)*fraction(pos-start.getKey(),until-start.getKey());
         }
+        private static float fraction(long elapsed,long duration){
+            return Math.min(1f,Math.max(0,elapsed)/(float)Math.max(1,duration));
+        }
+    }
+    // Keep cached and exported lyrics interoperable: use enhanced LRC for YRC.
+    private static String stamp(long ms){
+        return String.format(Locale.ROOT,"%02d:%02d.%03d",ms/60000,ms/1000%60,ms%1000);
+    }
+    static String enhanced(String yrc){
+        if(yrc.isEmpty()||yrc.length()>512*1024)return "";
+        StringBuilder out=new StringBuilder();
+        int rows=0;
+        for(String row:yrc.split("\\r?\\n")){
+            Matcher line=YROW.matcher(row);
+            if(!line.find())continue;
+            long at=Long.parseLong(line.group(1)),last=-1;
+            if(row.length()>4096||at>=600000000L)return "";
+            Matcher word=YWORD.matcher(row);
+            int p=line.end();
+            out.append('[').append(stamp(at)).append(']');
+            while(word.find()){
+                long time=Long.parseLong(word.group(1));
+                if(time<at||time>=600000000L||time<last-100||last<0&&word.start()!=p)return "";
+                out.append(row,p,word.start());
+                if(last>=0&&last<time)out.append('<').append(stamp(last)).append('>');
+                out.append('<').append(stamp(time)).append('>');
+                last=time+Long.parseLong(word.group(2));
+                p=word.end();
+            }
+            if(last<0||last>=600000000L||p>=row.length())return "";
+            out.append(row.substring(p)).append('<').append(stamp(last)).append(">\n");
+            if(++rows>8000||out.length()>512*1024)return "";
+        }
+        return rows>1?out.toString():"";
     }
     static Lrc parse(String input){
         Lrc out=new Lrc();
@@ -56,6 +103,7 @@ final class Lrc {
                 for(long time:tags){
                     Line l=merged.computeIfAbsent(time,Line::new);
                     if(l.text.length()<4096)l.append(body);
+                    if(!l.spans.isEmpty())out.words=true;
                 }
             }
         }

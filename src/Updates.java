@@ -17,8 +17,8 @@ final class Updates {
     static final String REPO="NNNNNNAAAAAA/LumaDSD";
     static final String PAGE="https://github.com/"+REPO+"/releases";
     private static final String API="https://api.github.com/repos/"+REPO+"/releases";
-    // Keep disabled until the owner confirms the repository and its public files are verified.
-    static final String GITEE_REPO="";
+    // Public mirror of signed release assets. No credentials are required.
+    static final String GITEE_REPO="lieben/LumaDSD";
     static String mirror(String repo){
         return repo.matches("[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+")?"https://gitee.com/"+repo:"";
     }

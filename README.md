@@ -4,7 +4,9 @@
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/NNNNNNAAAAAA/LumaDSD/releases/latest) 下载对应的 APK。最低系统为 Android 8.0。
+在 [GitHub Releases](https://github.com/NNNNNNAAAAAA/LumaDSD/releases/latest) 或 [Gitee 国内下载](https://gitee.com/lieben/LumaDSD/releases) 获取对应的 APK。最低系统为 Android 8.0。Gitee 同时提供正式版与带预览标记的测试版。
+
+从 1.0.1-rc.8 起，官方构建在 GitHub 检查或下载失败时自动重试 Gitee，两个渠道各有独立清单。较早的客户端如无法访问 GitHub，可先从 Gitee 下载同架构新版覆盖安装。
 
 | 设备 | 文件名标识 | Android ABI |
 | --- | --- | --- |

@@ -72,7 +72,7 @@ final class SettingsPage extends MenuPage {
             m.prefs.edit().putBoolean("autoCheck",enabled).apply();
             m.message(enabled?"启动时每天最多检查一次":"自动检查已关闭");
         });
-        link(app,"立即检查更新",()->"GitHub",()->m.updates.check(true));
+        link(app,"立即检查更新",m.updates::source,()->m.updates.check(true));
     }
     void open(boolean lyricsFirst){super.open(lyricsFirst?lyricsStart:null);}
     private void restorePlayback(){

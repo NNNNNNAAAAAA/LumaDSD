@@ -17,6 +17,12 @@ final class Updates {
     static final String REPO="NNNNNNAAAAAA/LumaDSD";
     static final String PAGE="https://github.com/"+REPO+"/releases";
     private static final String API="https://api.github.com/repos/"+REPO+"/releases";
+    // Keep disabled until the owner confirms the repository and its public files are verified.
+    static final String GITEE_REPO="";
+    static String mirror(String repo){
+        return repo.matches("[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+")?"https://gitee.com/"+repo:"";
+    }
+    String source(){return mirror(GITEE_REPO).isEmpty()?"GitHub":"GitHub → Gitee";}
     final Main ui;
     private boolean checking,downloading,waiting;
     private int generation;
@@ -51,10 +57,12 @@ final class Updates {
     }
     static String asset(String version){return "LumaDSD-"+Variant.NAME+"-"+version+".apk";}
     static final class Release {
-        String version,url,digest;
+        String version,url,digest,backup;
         long bytes;
         Release(JSONObject json)throws IOException,JSONException{this(json,false);}
-        Release(JSONObject json,boolean test)throws IOException,JSONException{
+        Release(JSONObject json,boolean test)throws IOException,JSONException{this(json,test,"",false);}
+        Release(JSONObject json,boolean test,String mirror,boolean fallback)throws IOException,JSONException{
+            if(fallback&&mirror.isEmpty())throw new IOException();
             String tag=json.getString("tag_name");
             boolean preview=tag.contains("-");
             if(!tag.matches("v[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}(?:-(?:beta|rc)\\.[0-9]{1,6})?")||
@@ -65,10 +73,12 @@ final class Updates {
             for(int i=0;i<assets.length();i++){
                 JSONObject a=assets.getJSONObject(i);
                 if(!expected.equals(a.getString("name")))continue;
-                url=PAGE+"/download/"+tag+"/"+expected;
+                String path="/releases/download/"+tag+"/"+expected;
+                url=fallback?mirror+path:PAGE+"/download/"+tag+"/"+expected;
+                if(!fallback&&!mirror.isEmpty())backup=mirror+path;
                 digest=a.getString("digest");
                 bytes=a.getLong("size");
-                if(url.equals(a.getString("browser_download_url")) && digest.matches("sha256:[0-9a-f]{64}")
+                if((fallback||url.equals(a.getString("browser_download_url"))) && digest.matches("sha256:[0-9a-f]{64}")
                         && bytes>0 && bytes<200000000)return;
                 break;
             }
@@ -77,33 +87,50 @@ final class Updates {
     }
     // GitHub lists releases by date. A later maintenance build may be older than a candidate.
     static Release newest(JSONArray rows,boolean test)throws IOException{
+        return newest(rows,test,"");
+    }
+    static Release newest(JSONArray rows,boolean test,String base)throws IOException{
         Release best=null;
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
             if(row==null)continue;
             try{
-                Release r=new Release(row,test);
+                Release r=new Release(row,test,base,false);
                 if(best==null||compare(r.version,best.version)>0)best=r;
             }catch(IOException|JSONException ignored){/* Unrelated tag or missing variant. */}
         }
         if(best==null)throw new IOException("No verified release for this channel");
         return best;
     }
-    static Release latest(boolean test)throws Exception{
+    interface Reader { String read(String url)throws Exception; }
+    static Release latest(boolean test,String repo,Reader reader)throws Exception{
+        String base=mirror(repo);
+        try{
+            String text=reader.read(API+(test?"?per_page=30":"/latest"));
+            return test?newest(new JSONArray(text),true,base):new Release(new JSONObject(text),false,base,false);
+        }catch(Exception first){
+            if(base.isEmpty())throw first;
+            String path=test?"/raw/master/testing.json":"/raw/master/latest.json";
+            return new Release(new JSONObject(reader.read(base+path)),test,base,true);
+        }
+    }
+    static String read(String url)throws Exception{
         ByteArrayOutputStream body=new ByteArrayOutputStream();
-        fetch(API+(test?"?per_page=30":"/latest"),body,2000000);
-        String text=body.toString("UTF-8");
-        return test?newest(new JSONArray(text),true):new Release(new JSONObject(text));
+        fetch(url,body,2000000);
+        return body.toString("UTF-8");
     }
     static void fetch(String url,OutputStream output,long limit)throws Exception{
         URL next=new URL(url);
+        boolean gitee="gitee.com".equals(next.getHost());
         for(int i=0;i<5;i++){
             String host=next.getHost();
-            if(!"https".equals(next.getProtocol())||!(host.equals("api.github.com")||host.equals("github.com")||
-                host.endsWith(".githubusercontent.com"))||next.getUserInfo()!=null)throw new IOException();
+            boolean allowed=gitee?host.equals("gitee.com")||host.endsWith(".gitee.com")||host.endsWith(".giteeusercontent.com"):
+                host.equals("api.github.com")||host.equals("github.com")||host.endsWith(".githubusercontent.com");
+            if(!"https".equals(next.getProtocol())||!allowed||next.getUserInfo()!=null||
+                (next.getPort()!=-1&&next.getPort()!=443))throw new IOException();
             HttpsURLConnection c=(HttpsURLConnection)next.openConnection();
             try{
-                c.setConnectTimeout(10000);c.setReadTimeout(20000);
+                c.setConnectTimeout(7000);c.setReadTimeout(output instanceof ByteArrayOutputStream?9000:20000);
                 c.setRequestProperty("User-Agent","LumaDSD-Android");
                 c.setRequestProperty("Accept-Encoding","identity");
                 c.setInstanceFollowRedirects(false);
@@ -134,10 +161,10 @@ final class Updates {
         checking=true;
         int request=++generation;
         boolean test=testing();
-        if(manual)ui.message("正在检查 GitHub 更新 · "+channel());
+        if(manual)ui.message("正在检查更新 · "+channel());
         new Thread(()->{
             try{
-                Release r=latest(test);
+                Release r=latest(test,GITEE_REPO,Updates::read);
                 ui.runOnUiThread(()->{
                     if(request!=generation)return;
                     checking=false;
@@ -153,7 +180,7 @@ final class Updates {
             }catch(Exception e){ui.runOnUiThread(()->{
                 if(request!=generation)return;
                 checking=false;
-                if(manual&&visible())ui.message("无法获取"+channel()+"更新，请检查 GitHub 连接");
+                if(manual&&visible())ui.message("无法获取"+channel()+"更新，请检查网络连接");
             });}
         },"release-check").start();
     }
@@ -170,19 +197,28 @@ final class Updates {
         Signature[] b=Build.VERSION.SDK_INT>=28?next.signingInfo.getApkContentsSigners():next.signatures;
         if(a==null||a.length!=1||!Arrays.equals(a,b))throw new IOException();
     }
+    static void receive(Release r,File part,String url)throws Exception{
+        MessageDigest hash=MessageDigest.getInstance("SHA-256");
+        try(OutputStream out=new java.security.DigestOutputStream(new FileOutputStream(part),hash)){
+            fetch(url,out,r.bytes);
+        }
+        StringBuilder hex=new StringBuilder("sha256:");
+        for(byte b:hash.digest())hex.append(String.format(Locale.ROOT,"%02x",b&255));
+        if(part.length()!=r.bytes||!r.digest.equals(hex.toString()))throw new IOException();
+    }
     private void download(Release r){
         if(checking||downloading)return;
         downloading=true;ui.message("正在下载更新…");
         new Thread(()->{
             File part=new File(ui.getCacheDir(),"download.apk");
             try{
-                MessageDigest hash=MessageDigest.getInstance("SHA-256");
-                try(OutputStream out=new java.security.DigestOutputStream(new FileOutputStream(part),hash)){
-                    fetch(r.url,out,r.bytes);
+                try{receive(r,part,r.url);}
+                catch(IOException failed){
+                    if(r.backup==null)throw failed;
+                    ui.runOnUiThread(()->{if(visible())ui.message("GitHub 下载失败，正在从 Gitee 重试");});
+                    // Same version, size and GitHub digest. Never reuse partial bytes.
+                    receive(r,part,r.backup);
                 }
-                StringBuilder hex=new StringBuilder("sha256:");
-                for(byte b:hash.digest())hex.append(String.format(Locale.ROOT,"%02x",b&255));
-                if(part.length()!=r.bytes||!r.digest.equals(hex.toString()))throw new IOException();
                 verify(part,r.version);
                 if(!part.renameTo(ApkProvider.file(ui)))throw new IOException();
                 ui.runOnUiThread(()->{downloading=false;ready=r.version;if(visible())install();});

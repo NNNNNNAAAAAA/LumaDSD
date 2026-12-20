@@ -47,7 +47,7 @@ foreach($target in $Variants){
     Copy-Item "$ff/libffmpeg.so" $to
     $q="local/$js"
     & "$bin/clang.exe" "--target=$triple" -shared -fPIC -O2 -fvisibility=hidden "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined" "-I$q" -D_GNU_SOURCE '-DCONFIG_VERSION="2026-06-04"' plugin.c "$q/quickjs.c" "$q/libregexp.c" "$q/libunicode.c" "$q/cutils.c" "$q/dtoa.c" -lm -latomic -o "$to/libsource.so"
-    & "$bin/clang.exe" "--target=$triple" -shared -fPIC -O2 -Wall -Werror "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined" "-I$ff/include" native.c "-L$ff" -lffmpeg -o "$to/libluma.so"
+    & "$bin/clang.exe" "--target=$triple" -shared -fPIC -O2 -Wall -Werror "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined" "-I$ff/include" native.c "-L$ff" -lffmpeg -lm -o "$to/libluma.so"
     $xml=$manifest
     if($phone){
         $xml=$xml.Replace('package="net.lumadsd.tv"','package="net.lumadsd.mobile"').Replace('net.lumadsd.tv.updates','net.lumadsd.mobile.updates')

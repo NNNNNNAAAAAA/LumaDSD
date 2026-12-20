@@ -5,6 +5,8 @@
 #include <libswresample/swresample.h>
 #include <libavutil/opt.h>
 #include <libavutil/samplefmt.h>
+#include <libavutil/tx.h>
+#include <math.h>
 #include <limits.h>
 #include <errno.h>
 #include <string.h>
@@ -61,28 +63,114 @@ static void expand_stereo(Surround *s,int16_t *p,int frames,int controls){
     }
 }
 
-// Attenuate only the middle band of the shared stereo signal. Preserve
-// bass, high frequencies and the L-R difference. Process before upmixing.
+// Analyze mid and side in one complex FFT. A bin present on just one side
+// has equal mid/side energy and passes unchanged. Keep bass below 70 Hz.
+typedef struct {
+    AVTXContext *forward,*inverse;
+    av_tx_fn fft,ifft;
+    AVComplexFloat *ring,*output,*time,*freq;
+    float *window;
+    int length,pos,filled;
+    float bin;
+} VocalBands;
+static void bands_free(VocalBands *s){
+    if(!s)return;
+    av_tx_uninit(&s->forward);
+    av_tx_uninit(&s->inverse);
+    av_free(s->ring);av_free(s);
+}
+static VocalBands *bands_open(int rate){
+    int n=1024;
+    while(rate>n*48)n*=2;
+    VocalBands *s=av_mallocz(sizeof(*s));
+    if(!s)return NULL;
+    s->length=n;s->bin=(float)rate/n;
+    s->ring=av_calloc(n,4*sizeof(AVComplexFloat)+sizeof(float));
+    if(!s->ring||av_tx_init(&s->forward,&s->fft,AV_TX_FLOAT_FFT,0,n,NULL,0)<0||
+       av_tx_init(&s->inverse,&s->ifft,AV_TX_FLOAT_FFT,1,n,NULL,0)<0){
+        bands_free(s);return NULL;
+    }
+    s->output=s->ring+n;s->time=s->output+n;s->freq=s->time+n;
+    s->window=(float*)(s->freq+n);
+    for(int i=0;i<n;i++)s->window[i]=.5f-.5f*cosf(6.28318530718f*i/n);
+    return s;
+}
+static void bands_frame(VocalBands *s){
+    int n=s->length;
+    for(int i=0;i<n;i++){
+        AVComplexFloat x=s->ring[(i+s->pos)&(n-1)];
+        s->time[i]=(AVComplexFloat){x.re*s->window[i],x.im*s->window[i]};
+    }
+    s->fft(s->forward,s->freq,s->time,sizeof(AVComplexFloat));
+    for(int k=1;k<=n/2;k++){
+        AVComplexFloat a=s->freq[k],b=s->freq[n-k];
+        float mr=(a.re+b.re)*.5f,mi=(a.im-b.im)*.5f;
+        float sr=(a.im+b.im)*.5f,si=(b.re-a.re)*.5f;
+        float m=mr*mr+mi*mi,d=sr*sr+si*si;
+        float spread=FFMIN(1.f,2.f*d/(m+d+1e-14f));
+        float band=av_clipf((k*s->bin-70.f)/65.f,0.f,1.f);
+        // Attenuate side spill as well when the center dominates. A soft
+        // mask and 75% overlap avoid a hard gate on individual syllables.
+        float center=1.f-band*.995f*(1.f-spread*spread*spread);
+        float side=1.f-band*.90f*(1.f-spread);
+        mr*=center;mi*=center;sr*=side;si*=side;
+        s->freq[k]=(AVComplexFloat){mr-si,mi+sr};
+        s->freq[n-k]=(AVComplexFloat){mr+si,sr-mi};
+    }
+    s->ifft(s->inverse,s->time,s->freq,sizeof(AVComplexFloat));
+    for(int i=0;i<n;i++){
+        AVComplexFloat *z=&s->output[(s->pos+i)&(n-1)];
+        float w=s->window[i]*(2.f/(3*n));
+        z->re+=s->time[i].re*w;z->im+=s->time[i].im*w;
+    }
+}
+// Keep the low-cost RC6 path as a fallback if FFT allocation fails.
 typedef struct {
     float low,high,wet,bass,treble,ramp;
-    int bits;
+    int bits,rate,tried;
+    VocalBands *bands;
 } VocalCut;
+static void reset_vocal(VocalCut *v){
+    v->low=v->high=v->wet=0;
+    if(v->bands){
+        v->bands->pos=v->bands->filled=0;
+        memset(v->bands->ring,0,2*v->bands->length*sizeof(AVComplexFloat));
+    }
+}
 static void reduce_vocal(VocalCut *v,void *data,int frames,int enabled){
-    if(!enabled&&!v->wet)return;
+    if(!enabled&&!v->wet){
+        if(v->bands&&v->bands->filled)reset_vocal(v);
+        return;
+    }
+    if(!v->tried){v->tried=1;v->bands=bands_open(v->rate);}
+    VocalBands *s=v->bands;
     for(int i=0;i<frames;i++,data=(uint8_t*)data+(v->bits==16?4:8)){
         float l,r;
         if(!v->bits){l=((float*)data)[0];r=((float*)data)[1];}
         else if(v->bits==16){l=((int16_t*)data)[0]/32768.f;r=((int16_t*)data)[1]/32768.f;}
         else {l=((int32_t*)data)[0]/2147483648.f;r=((int32_t*)data)[1]/2147483648.f;}
         float mid=(l+r)*.5f;
-        v->low+=v->bass*(mid-v->low);
-        v->high+=v->treble*(mid-v->high);
+        float targetL,targetR;
+        if(s){
+            int i=s->pos;
+            AVComplexFloat y=s->output[i];
+            s->output[i]=(AVComplexFloat){0,0};
+            s->ring[i]=(AVComplexFloat){mid,(l-r)*.5f};
+            s->pos=(i+1)&(s->length-1);
+            if(!(s->pos%(s->length/4)))bands_frame(s);
+            if(s->filled<s->length){s->filled++;continue;}
+            targetL=y.re+y.im;targetR=y.re-y.im;
+        }else{
+            v->low+=v->bass*(mid-v->low);
+            v->high+=v->treble*(mid-v->high);
+            float shared=(v->high-v->low)*.94f;
+            targetL=l-shared;targetR=r-shared;
+        }
         v->wet+=enabled?v->ramp:-v->ramp;
         if(v->wet>1)v->wet=1;
-        if(v->wet<=0){v->low=v->high=v->wet=0;return;}
-        float shared=(v->high-v->low)*v->wet*.94f;
-        l=av_clipf(l-shared,-1.f,1.f);
-        r=av_clipf(r-shared,-1.f,1.f);
+        if(v->wet<=0){reset_vocal(v);return;}
+        l=av_clipf(l+v->wet*(targetL-l),-1.f,1.f);
+        r=av_clipf(r+v->wet*(targetR-r),-1.f,1.f);
         if(!v->bits){((float*)data)[0]=l;((float*)data)[1]=r;}
         else if(v->bits==16){
             ((int16_t*)data)[0]=sample16(l*32768.f);
@@ -328,6 +416,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
         if(!a.vocal){err=AVERROR_EXIT;goto done;}
         float hz=abs(rate);
         a.cut.bits=pcm;
+        a.cut.rate=abs(rate);
         a.cut.ramp=1.f/(hz*.025f);
         a.cut.bass=650.f/(hz+325.f);
         a.cut.treble=42000.f/(hz+42000.f);
@@ -377,7 +466,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
             }else success=av_seek_frame(fmt,idx,ts,AVSEEK_FLAG_BACKWARD)>=0;
             if(success){
                 if(a.surround)memset(a.surround,0,sizeof(Surround));
-                a.cut.low=a.cut.high=a.cut.wet=0;
+                reset_vocal(&a.cut);
                 memset(a.peak,0,sizeof(a.peak));a.measured=0;
                 if(a.peaks)(*e)->SetLongField(e,job,a.peaks,0);
                 avcodec_flush_buffers(dec);
@@ -436,6 +525,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
         }
     }
 done:
+    bands_free(a.cut.bands);
     av_free(a.surround);
     av_free(a.pcm);
     swr_free(&a.swr);

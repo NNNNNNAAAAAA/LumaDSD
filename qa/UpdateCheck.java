@@ -83,6 +83,45 @@ public final class UpdateCheck extends Instrumentation {
         check(Updates.newest(rows,true).version.equals("1.0.0"),"promote to stable");
         check(Updates.compare("0.9.14","1.0.0-rc.1")<0,"no downgrade");
         reject(release("1.0.0-rc.1"),"stable rejected preview");
+        String repo="example/LumaDSD",base="https://gitee.com/"+repo;
+        List<String> calls=new ArrayList<>();
+        Updates.Reader down=url->{
+            calls.add(url);
+            if(url.startsWith("https://api.github.com/"))throw new IOException();
+            return release("1.0.0").toString();
+        };
+        Updates.Release normal=Updates.latest(false,repo,url->{calls.add(url);return release("1.0.0").toString();});
+        check(calls.size()==1&&normal.url.startsWith(Updates.PAGE+"/"),"GitHub first");
+        check(normal.backup.equals(base+"/releases/download/v1.0.0/"+Updates.asset("1.0.0")),"pinned backup");
+        calls.clear();
+        Updates.Release backup=Updates.latest(false,repo,down);
+        check(calls.size()==2&&calls.get(1).equals(base+"/raw/master/latest.json"),"stable fallback");
+        check(backup.url.equals(normal.backup)&&backup.backup==null,"no fallback loop");
+        for(String target:new String[]{"","../other","a/b/c"}){
+            calls.clear();
+            try{Updates.latest(false,target,down);throw new AssertionError("unexpected mirror");}
+            catch(IOException expected){check(calls.size()==1,"disabled mirror");}
+        }
+        Updates.Release promoted=Updates.latest(true,repo,url->rows.toString());
+        check(promoted.backup.equals(normal.backup),"stable promotion keeps pinned fallback");
+        calls.clear();
+        Updates.Release test=Updates.latest(true,repo,url->{
+            calls.add(url);
+            if(!url.startsWith(base))throw new IOException();
+            return release("1.0.1-rc.7").toString();
+        });
+        check(calls.size()==2&&calls.get(1).equals(base+"/raw/master/testing.json"),"isolated test manifest");
+        check(test.url.equals(base+"/releases/download/v1.0.1-rc.7/"+Updates.asset("1.0.1-rc.7")),"test fallback");
+        try{
+            Updates.latest(false,repo,url->release("1.0.1-rc.1").toString());
+            throw new AssertionError("mirror preview");
+        }catch(IOException expected){}
+        JSONObject corrupt=release("2.0.0");
+        corrupt.getJSONArray("assets").getJSONObject(0).put("digest","bad");
+        try{
+            Updates.latest(false,repo,url->url.startsWith(base)?corrupt.toString():"{}");
+            throw new AssertionError("unverified mirror");
+        }catch(IOException|JSONException expected){}
     }
     @Override public void onStart(){
         Bundle out=new Bundle();

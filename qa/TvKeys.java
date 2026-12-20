@@ -218,6 +218,30 @@ public class TvKeys extends Instrumentation {
         ui(()->{
             int start=sungPixels(lyrics,1000),half=sungPixels(lyrics,1500),full=sungPixels(lyrics,2000);
             check(start==0&&half>start&&full>half&&sungPixels(lyrics,1500)==half,"karaoke fill and rewind "+start+"/"+half+"/"+full);
+            m.prefs.edit().putInt("lyricStyle",2).apply();
+            check(!((Lyrics.LyricRow)lyrics.rows.getView(0,null,list)).sweep,"line mode ignores word times");
+            m.prefs.edit().putInt("lyricStyle",0).apply();
+            check(((Lyrics.LyricRow)lyrics.rows.getView(0,null,list)).sweep,"precise word times");
+            m.prefs.edit().remove("lyricStyle").apply();
+            lyrics.reset();
+            lyrics.lrc=Lrc.parse("[00:08]AAAABBBB\n[00:10]next\n[00:24]after");
+            lyrics.rows.notifyDataSetChanged();lyrics.update(4900);
+        });
+        until(()->list.getChildCount()==3,"countdown layout");
+        ui(()->{
+            int before=sungPixels(lyrics,4900),one=sungPixels(lyrics,5000),two=sungPixels(lyrics,6000),three=sungPixels(lyrics,7000);
+            check(before==0&&one>0&&two>one&&three>two&&sungPixels(lyrics,6000)==two,"three dots and seek");
+            lyrics.toggleCountdown();
+            check(sungPixels(lyrics,6000)==0,"hide countdown");
+            lyrics.toggleCountdown();
+            check(sungPixels(lyrics,8000)==0&&sungPixels(lyrics,8500)>0,"smart simulated fill replaces dots");
+            m.prefs.edit().putInt("lyricStyle",0).apply();
+            check(!((Lyrics.LyricRow)lyrics.rows.getView(0,null,list)).sweep,"precise line fallback");
+            m.prefs.edit().remove("lyricStyle").apply();
+            lyrics.update(22000);
+            check(lyrics.dots==2,"long break");
+            lyrics.reset();lyrics.lrc=Lrc.parse("untimed");
+            check(!((Lyrics.LyricRow)lyrics.rows.getView(0,null,list)).sweep&&lyrics.dots==0,"plain text");
             m.expand(false);lyrics.reset();
         });
         log("Lyrics follow, manual hold and seek OK");
@@ -594,7 +618,14 @@ public class TvKeys extends Instrumentation {
             check(detected==Route.television(m,Main.PHONE),"runtime classification");
             check(m.route==(detected?1:0)&&Route.prefetch(m)==(detected?2:1),"startup values");
             check(!p.contains("route")&&!p.contains("prefetch")&&!p.contains("tvPcmMode"),"defaults are not overrides");
-            check(m.updates.testing()&&m.lyrics.style()==0&&!p.getBoolean("online",false),"RC defaults and privacy");
+            check(m.updates.testing()&&!p.contains("lyricStyle")&&m.lyrics.styleName().equals("智能跟唱")&&
+                !p.getBoolean("online",false),"RC defaults and privacy");
+            String[] oldModes={"精准同步","智能跟唱","整句高亮"};
+            for(int i=0;i<oldModes.length;i++){
+                p.edit().putInt("lyricStyle",i).apply();
+                check(m.lyrics.styleName().equals(oldModes[i]),"saved lyric mode "+i);
+            }
+            p.edit().remove("lyricStyle").apply();
             for(boolean television:new boolean[]{true,false}){
                 m.television=television;
                 check(Route.preferredRoute(m)==(television?1:0),"device output");

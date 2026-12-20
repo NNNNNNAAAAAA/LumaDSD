@@ -115,6 +115,18 @@ class CoreTest {
         assert first.progress(1600,3000)==1 && first.progress(2000,3000)==1.5f && first.progress(2400,3000)==2;
         assert Lrc.enhanced("[1000,500]invalid").isEmpty();
         assert Lrc.parse("[00:01]一二\n[00:02]三").lines.get(0).progress(1500,2000)==1;
+        Lrc intro=Lrc.parse("[offset:+200]\n[00:06]甲\n[00:09]乙\n[00:19]丙");
+        for(int t:new int[]{2799,2800,3800,4800,5799,5800,6500,15800,17800,18800,3800}){
+            int dots=intro.countdown(intro.index(t),t);
+            assert dots==(t==2800||t==15800?1:t==3800?2:t==4800||t==5799||t==17800?3:0);
+        }
+        assert !Lrc.parse("[00:04]短前奏").lines.get(0).leadIn;
+        assert !Lrc.parse("纯文本").lines.get(0).leadIn;
+        assert !Lrc.parse("[00:05]作曲：甲").lines.get(0).leadIn;
+        assert !Lrc.parse("[00:01]<00:01>甲").lines.get(0).words;
+        assert Lrc.parse("[00:01]<00:01>甲<00:03>\n[00:08]乙").countdown(0,5000)==1;
+        assert Lrc.parse("[00:01]<00:01>甲<00:11>\n[00:12]乙").countdown(0,9000)==0;
+        System.out.println("PASS: lead-in, offset, countdown boundaries, long notes, credits and rewind");
         String cue="PERFORMER \"Test\"\nTITLE \"Album\"\nFILE \"音乐.wav\" WAVE\n"+
             "TRACK 01 AUDIO\nTITLE \"First\"\nINDEX 01 00:00:00\n"+
             "TRACK 02 AUDIO\nTITLE \"Second\"\nINDEX 00 01:01:00\nINDEX 01 01:02:15\n";

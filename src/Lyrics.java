@@ -24,16 +24,33 @@ final class Lyrics {
     int current=-1;
     private int movement;
     private ValueAnimator slide;
-    private static final String[] STYLES={"跟随时间轴","模拟逐字","整句高亮"};
-    int style(){return Math.max(0,Math.min(2,prefs.getInt("lyricStyle",0)));}
+    // Keep the stored IDs independent of the order in the picker.
+    static final int PRECISE=0,SMART=1,LINE=2;
+    private static final String[] STYLES={"精准同步","智能跟唱","整句高亮"};
+    private static final int[] ORDER={SMART,PRECISE,LINE};
+    private final Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
+    int dots;
+    int style(){return Math.max(0,Math.min(2,prefs.getInt("lyricStyle",SMART)));}
     String styleName(){return STYLES[style()];}
     void chooseStyle(){
-        new LumaDialog(m).setTitle("歌词跟唱").setSingleChoiceItems(STYLES,style(),(d,i)->{
-            prefs.edit().putInt("lyricStyle",i).apply();
+        String[] choices=new String[ORDER.length];
+        int selected=0,mode=style();
+        for(int i=0;i<ORDER.length;i++){
+            choices[i]=STYLES[ORDER[i]];
+            if(mode==ORDER[i])selected=i;
+        }
+        new LumaDialog(m).setTitle("歌词跟唱").setSingleChoiceItems(choices,selected,(d,i)->{
+            int choice=ORDER[i];
+            prefs.edit().putInt("lyricStyle",choice).apply();
             d.dismiss();rows.notifyDataSetChanged();hold=1;
             if(!lrc.lines.isEmpty())refreshLabel();
-            if(i==1)m.message("缺少逐字时间时按句长估算，可能与演唱有偏差");
+            m.message(choice==SMART?"优先真实逐字，只有整句时间时模拟逐字":
+                choice==PRECISE?"仅使用歌词自带的逐字或整句时间":"按整句高亮，不逐字着色");
         }).setNegativeButton("取消",null).show();
+    }
+    void toggleCountdown(){
+        prefs.edit().putBoolean("lyricCountdown",!prefs.getBoolean("lyricCountdown",true)).apply();
+        if(m.song!=null)update(m.song.position());
     }
 
     // Keep the text layout stable. Only the current row paints a second, clipped
@@ -53,7 +70,7 @@ final class Lyrics {
             boolean active=i==current;
             ink=prefs.getInt("lyricColor",Main.PEACH);
             int mode=style();
-            sweep=active&&mode!=2&&(mode==1||!line.spans.isEmpty());
+            sweep=active&&lrc.timed&&mode!=LINE&&(mode==SMART||line.words);
             if(!line.text.contentEquals(getText()))setText(line.text);
             setTextSize(0,m.px(prefs.getInt("lyricSize",Main.PHONE?17:22)));
             int color=active?(sweep?0xffcad5dc:ink):Main.MUTED;
@@ -65,9 +82,25 @@ final class Lyrics {
             setTextColor(color);
             invalidate();
         }
+        private void drawCountdown(Canvas canvas,Layout layout){
+            float step=m.px(Main.PHONE?10:12);
+            float x=getTotalPaddingLeft()+layout.getLineLeft(0)-step*3;
+            float y=getTotalPaddingTop()+(layout.getLineTop(0)+layout.getLineBottom(0))/2f;
+            // Wrapped or full-width lines use the existing padding. Never reflow text.
+            if(x<step/2||layout.getParagraphDirection(0)<0){
+                x=getWidth()/2f-step;
+                y=getTotalPaddingTop()/2f;
+            }
+            dot.setColor(ink);
+            for(int i=0;i<3;i++){
+                dot.setAlpha(i<dots?255:76);
+                canvas.drawCircle(x+step*i,y,step*.26f,dot);
+            }
+        }
         @Override protected void onDraw(Canvas canvas){
             super.onDraw(canvas);
             Layout layout=getLayout();
+            if(dots>0&&index==current+1&&layout!=null)drawCountdown(canvas,layout);
             if(!sweep||index!=current||index<0||index>=lrc.lines.size()||layout==null)return;
             Engine job=m.song;
             long now=(job==null?point:job.position()+delta+origin)+lrc.offset;
@@ -141,7 +174,7 @@ final class Lyrics {
         });
     }
     void reset(){
-        stopSlide();version++;lrc=new Lrc();current=-1;key="";origin=delta=hold=0;
+        stopSlide();version++;lrc=new Lrc();current=-1;dots=0;key="";origin=delta=hold=0;
         label.setText("正在查找歌词…");rows.notifyDataSetChanged();
     }
     private void repaint(int line){
@@ -190,8 +223,17 @@ final class Lyrics {
         int line=lrc.index(point);
         int previous=current;
         boolean scroll=line!=previous;
+        int count=prefs.getBoolean("lyricCountdown",true)?lrc.countdown(line,point):0;
+        if(scroll||count!=dots){
+            int first=list.getFirstVisiblePosition();
+            View old=list.getChildAt(previous+1-first),next=list.getChildAt(line+1-first);
+            if(dots>0&&old!=null)old.invalidate();
+            dots=count;
+            if(dots>0&&next!=null)next.invalidate();
+        }
         if(scroll){
             current=line;
+            refreshLabel();
             repaint(previous);
             repaint(line);
         }else{
@@ -221,7 +263,7 @@ final class Lyrics {
         Lrc parsed=Lrc.parse(convert(raw));
         m.post(job,()->{
             if(version!=v)return;
-            stopSlide();lrc=parsed;current=-1;origin=base;hold=0;
+            stopSlide();lrc=parsed;current=-1;dots=0;origin=base;hold=0;
             source=parsed.lines.isEmpty()?(raw.isEmpty()?labelText:"暂无歌词"):labelText+(parsed.timed?"":" · 纯文本");
             refreshLabel();rows.notifyDataSetChanged();
             if(!Main.PHONE&&parsed.lines.isEmpty()&&panel.getVisibility()==View.VISIBLE)m.expand(false);
@@ -231,8 +273,11 @@ final class Lyrics {
         });
     }
     void refreshLabel(){
-        String kind=!lrc.timed||style()==2?"":lrc.words?" · 逐字":style()==1?" · 模拟逐字":"";
-        label.setText(source+kind+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms"));
+        int mode=style();
+        boolean words=current<0?lrc.words:lrc.lines.get(current).words;
+        String kind=!lrc.timed?"":mode==LINE?" · 逐句":words?" · 逐字":mode==SMART?" · 模拟逐字":" · 逐句";
+        String text=source+kind+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms");
+        if(!text.contentEquals(label.getText()))label.setText(text);
     }
     final LyricSources providers=new LyricSources();
     private static final int MATCH_REVISION=3<<8;

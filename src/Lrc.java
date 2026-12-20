@@ -9,6 +9,7 @@ final class Lrc {
     static final Pattern OFFSET=Pattern.compile("(?i)\\[offset:\\s*([+-]?\\d{1,8})\\]");
     private static final Pattern YROW=Pattern.compile("^\\[(\\d{1,9}),(\\d{1,8})\\]");
     private static final Pattern YWORD=Pattern.compile("\\((\\d{1,9}),(\\d{1,8}),\\d+\\)");
+    private static final Pattern CREDIT=Pattern.compile("(?i)^(作词|作曲|词|曲|编曲|演唱|制作人|混音|录音|和声|歌手|专辑|lyricist|composer|arranger|producer)\\s*[:：]|^(前奏|间奏|尾奏|纯音乐|instrumental|intro|outro)$");
     final ArrayList<Line> lines=new ArrayList<>();
     boolean timed,words;
     long offset;
@@ -20,6 +21,7 @@ final class Lrc {
     static final class Line {
         final long at;
         String text="";
+        boolean words,leadIn;
         final TreeMap<Long,Integer> spans=new TreeMap<>();
         Line(long time){at=time;}
         void append(String body){
@@ -36,7 +38,7 @@ final class Lrc {
         float progress(long pos,long nextLine){
             int end=text.indexOf('\n');
             if(end<0)end=text.length();
-            if(spans.isEmpty()){
+            if(!words){
                 long duration=Math.min(nextLine-at,Math.min(8000,Math.max(1200,end*360)));
                 return end*fraction(pos-at,duration);
             }
@@ -103,12 +105,33 @@ final class Lrc {
                 for(long time:tags){
                     Line l=merged.computeIfAbsent(time,Line::new);
                     if(l.text.length()<4096)l.append(body);
-                    if(l.spans.size()>1&&l.spans.firstEntry().getValue()<l.spans.lastEntry().getValue())out.words=true;
                 }
             }
         }
-        if(!merged.isEmpty()){out.timed=true;out.lines.clear();out.lines.addAll(merged.values());}
+        if(!merged.isEmpty()){
+            out.timed=true;out.lines.clear();
+            long ready=out.offset+5000;
+            for(Line line:merged.values()){
+                line.words=line.spans.size()>1&&line.spans.firstEntry().getValue()<line.spans.lastEntry().getValue();
+                out.words|=line.words;
+                out.lines.add(line);
+                if(CREDIT.matcher(line.text).find())continue;
+                line.leadIn=line.at>=ready;
+                // Require five seconds of rest after an explicit end. With only
+                // line starts, allow extra time for the previous line to finish.
+                int end=line.text.indexOf('\n');
+                if(end<0)end=line.text.length();
+                ready=line.words&&line.spans.lastEntry().getValue()>=end?
+                    line.spans.lastKey()+5000:line.at+10000;
+            }
+        }
         return out;
+    }
+    int countdown(int current,long ms){
+        if(!timed||current+1>=lines.size())return 0;
+        Line next=lines.get(current+1);
+        long left=next.at-(ms+offset);
+        return next.leadIn&&left>0&&left<=3000?3-(int)((left-1)/1000):0;
     }
     int index(long ms){
         if(!timed)return -1;

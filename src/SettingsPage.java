@@ -50,6 +50,7 @@ final class SettingsPage extends MenuPage {
             }));
         }
         link(lyrics,"歌词跟唱",m.lyrics::styleName,m.lyrics::chooseStyle);
+        toggle(lyrics,"三点倒计时","lyricCountdown",true,m.lyrics::toggleCountdown);
         toggle(lyrics,"在线匹配歌词","online",false,m.lyrics::toggleOnline);
         link(lyrics,"歌词来源",m.lyrics::sourceSummary,()->m.lyrics.chooseSources(false,false));
 

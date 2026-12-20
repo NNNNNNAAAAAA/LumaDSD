@@ -18,7 +18,7 @@ public class Main extends Activity {
     static final AudioAttributes ATTR=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
     static final int PAPER=0xfff8f6ee,MUTED=0xffacb9c3,PEACH=0xffffb589,INK=0xff111a23,MINT=0xff94d7c6;
     static final boolean PHONE=Variant.PHONE;
-    boolean resumed,lowRam;
+    boolean resumed,lowRam,television;
     Updates updates;
     SettingsPage settingsPage;
     TvNavigation tv;
@@ -83,11 +83,12 @@ public class Main extends Activity {
     protected void onCreate(Bundle b){
         super.onCreate(b);
         lowRam=getSystemService(ActivityManager.class).isLowRamDevice()||Runtime.getRuntime().maxMemory()<=96L*ReadAhead.MIB;
+        television=Route.television(this,PHONE);
         updates=new Updates(this);
         scale=PHONE?Math.min(getResources().getDisplayMetrics().widthPixels/382f,getResources().getDisplayMetrics().heightPixels/615f):Math.min(getResources().getDisplayMetrics().widthPixels/960f,getResources().getDisplayMetrics().heightPixels/540f);
         prefs=getSharedPreferences("library",MODE_PRIVATE);local=new File(getExternalFilesDir(null),"Music");
         hdmiSlot.surround=prefs.getInt("stereoSurround",Route.DEFAULT_MIX);
-        route=prefs.getInt("route",0);shelf=new Shelf(this);lyrics=new Lyrics(this);online=new Online(this);
+        route=Route.preferredRoute(this);shelf=new Shelf(this);lyrics=new Lyrics(this);online=new Online(this);
         audio=getSystemService(AudioManager.class);
         focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTR).setOnAudioFocusChangeListener(change->{
             if(change<0&&song!=null&&!song.paused)pause(true);

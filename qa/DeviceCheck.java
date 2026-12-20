@@ -299,6 +299,7 @@ final class Main extends ContextWrapper {
     final AudioManager audio;
     final Handler timer=new Handler(Looper.getMainLooper());
     final boolean lowRam;
+    boolean television;
     final Main shelf=this,thumbs=this;
     int route;
     Engine song;

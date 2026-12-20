@@ -1,10 +1,35 @@
 package net.lumadsd.tv;
 
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.media.*;
 import android.os.Build;
 import java.util.*;
 
 final class Route {
+    // Detect hardware independently of the APK layout. Keep defaults out of
+    // preferences so a saved zero/false is distinguishable from no selection.
+    static boolean television(Context context,boolean phoneBuild){
+        PackageManager pm=context.getPackageManager();
+        return television(context.getResources().getConfiguration().uiMode,
+            pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)||
+            pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION),
+            pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)||
+            pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY),phoneBuild);
+    }
+    static boolean television(int uiMode,boolean tvFeatures,boolean mobileFeatures,boolean phoneBuild){
+        return (uiMode&Configuration.UI_MODE_TYPE_MASK)==Configuration.UI_MODE_TYPE_TELEVISION||
+            tvFeatures||(!mobileFeatures&&!phoneBuild);
+    }
+    static int preferredRoute(Main m){return m.prefs.getInt("route",m.television?1:0);}
+    static int prefetch(Main m){return m.prefs.getInt("prefetch",m.television?2:1);}
+    static void resetPlayback(Main m){
+        m.prefs.edit().remove("route").remove("tvPcmMode").remove("tvPcm48")
+            .remove("stereoSurround").remove("prefetch").apply();
+        m.route=preferredRoute(m);
+        m.hdmiSlot.surround=DEFAULT_MIX;
+    }
     // Per player, never shared across activities. A decoder may return a stopped
     // track only until another decoder claims the output or the UI closes it.
     static final class HdmiSlot {
@@ -46,7 +71,7 @@ final class Route {
     }
     static final String[] pcmModes={"跟随音源","48 kHz · 原声道","48 kHz · 固定 5.1","48 kHz · 固定立体声"};
     static int pcmMode(Main m){
-        int mode=m.prefs.getInt("tvPcmMode",m.prefs.getBoolean("tvPcm48",false)?FIXED_RATE:AUTO);
+        int mode=m.prefs.getInt("tvPcmMode",m.prefs.getBoolean("tvPcm48",m.television)?FIXED_RATE:AUTO);
         return mode>=0&&mode<pcmModes.length?mode:AUTO;
     }
     static boolean fixedPcm(Main m,int route){

@@ -583,6 +583,43 @@ public class TvKeys extends Instrumentation {
         }
         throw new AssertionError("tap "+text);
     }
+    void playbackProfiles()throws Exception{
+        check(Route.television(0x24,false,true,true),"TV UI even with touch and night bits");
+        check(Route.television(0x11,true,false,true),"Leanback overrides APK");
+        check(!Route.television(0x21,false,true,false),"touch phone with TV build");
+        check(Route.television(0,false,false,false)&&!Route.television(0,false,false,true),"unknown hardware");
+        ui(()->{
+            SharedPreferences p=m.prefs;
+            boolean detected=m.television;
+            check(detected==Route.television(m,Main.PHONE),"runtime classification");
+            check(m.route==(detected?1:0)&&Route.prefetch(m)==(detected?2:1),"startup values");
+            check(!p.contains("route")&&!p.contains("prefetch")&&!p.contains("tvPcmMode"),"defaults are not overrides");
+            check(m.updates.testing()&&m.lyrics.style()==0&&!p.getBoolean("online",false),"RC defaults and privacy");
+            for(boolean television:new boolean[]{true,false}){
+                m.television=television;
+                check(Route.preferredRoute(m)==(television?1:0),"device output");
+                check(Route.prefetch(m)==(television?2:1),"device prefetch");
+                check(Route.pcmMode(m)==(television?Route.FIXED_RATE:Route.AUTO),"PCM default");
+                check(!Route.fixedPcm(m,2)&&!Route.fixedPcm(m,4),"USB bypass");
+                p.edit().putBoolean("tvPcm48",!television).apply();
+                check(Route.pcmMode(m)==(television?Route.AUTO:Route.FIXED_RATE),"legacy PCM false/true");
+                p.edit().putInt("route",0).putInt("tvPcmMode",Route.FIXED_51)
+                    .putInt("prefetch",0).putBoolean("testUpdates",false).putInt("lyricStyle",1).apply();
+                check(Route.preferredRoute(m)==0&&Route.prefetch(m)==0&&Route.pcmMode(m)==Route.FIXED_51,
+                    "manual audio settings preserved");
+                check(!new Updates(m).testing(),"saved stable channel wins");
+                m.hdmiSlot.surround=Route.ENHANCE|Route.DEFAULT_MIX;
+                Route.resetPlayback(m);
+                check(m.route==(television?1:0)&&Route.prefetch(m)==(television?2:1)&&
+                    Route.pcmMode(m)==(television?Route.FIXED_RATE:Route.AUTO)&&
+                    m.hdmiSlot.surround==Route.DEFAULT_MIX,"scoped restore");
+                check(!m.updates.testing()&&m.lyrics.style()==1&&p.contains("catalog"),"non-audio preferences retained");
+                p.edit().remove("testUpdates").remove("lyricStyle").apply();
+            }
+            m.television=detected;m.route=Route.preferredRoute(m);
+        });
+        log("Runtime TV/mobile defaults, legacy migration and audio reset OK");
+    }
     void mixPanel()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals("net.lumadsd.keys"),"isolated TV");
@@ -595,7 +632,7 @@ public class TvKeys extends Instrumentation {
         check(m.hdmiSlot.surround==(Route.ENHANCE|Route.DEFAULT_MIX),"preview");
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         until(()->m.hdmiSlot.surround==Route.DEFAULT_MIX,"preview rollback");
-        check(Route.pcmMode(m)==Route.AUTO,"cancel preserved output mode");
+        check(Route.pcmMode(m)==(m.television?Route.FIXED_RATE:Route.AUTO),"cancel preserved output mode");
         tap("环绕增强");tap("立体声扩展到 5.1");
         tap("调节中置强度");tap("调节环绕音量");tap("调节空间感");
         check(m.hdmiSlot.surround!=(Route.ENHANCE|Route.DEFAULT_MIX),"slider input");
@@ -618,6 +655,7 @@ public class TvKeys extends Instrumentation {
         try(Index ix=new Index(host)){ix.put(local,1);}
         m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         until(()->m.hasWindowFocus()&&!m.loading,"launch phone");
+        playbackProfiles();
         JSONObject data=SourceFormat.parse("[{\"url\":\"https://example.org/song.flac\",\"title\":\"在线单曲\",\"artist\":\"罗华 / 歌手乙\"}]");
         java.lang.reflect.Method save=Online.class.getDeclaredMethod("save",String.class,String.class,JSONObject.class);
         save.setAccessible(true);save.invoke(m.online,"web-test","",data);
@@ -639,7 +677,8 @@ public class TvKeys extends Instrumentation {
         until(()->!m.shelf.page.loading&&m.shelf.page.shown.size()==1,"remove one");
         check(m.shelf.db.has(Index.FAV,local)&&m.shelf.db.artists().size()==1&&m.queue.isEmpty()&&m.song==null,"independent saves without playback");
         tap("设置");
-        check(!m.updates.testing(),"default stable");
+        check(m.updates.testing(),"pre-release follows test channel");
+        prefs.edit().putBoolean("testUpdates",false).apply();
         ui(()->{
             ScrollView scroll=(ScrollView)m.settingsPage.right.getParent();
             scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
@@ -688,7 +727,7 @@ public class TvKeys extends Instrumentation {
         try{
             if(mixTest){mixPanel();log("PASS");return;}
             if(Main.PHONE){touch();log("PASS");return;}
-            servers();catalog();plugins();lyricResults();seed();launch();lyricScroll();test();log("PASS");
+            servers();catalog();plugins();lyricResults();seed();launch();playbackProfiles();lyricScroll();test();log("PASS");
         }catch(Throwable e){
             while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);
             for(StackTraceElement line:e.getStackTrace())if(line.getClassName().startsWith("net.lumadsd."))log(line.toString());

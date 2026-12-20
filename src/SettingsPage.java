@@ -19,22 +19,23 @@ final class SettingsPage extends MenuPage {
     private final int base=Main.PHONE?14:19;
 
     SettingsPage(Main m){
-        super(m,"设置","LUMA  ·  "+m.updates.current());
+        super(m,"设置",(m.television?"Android TV":"移动设备")+"  ·  "+m.updates.current());
         LinearLayout playback=group(left,"播放与音频");
         link(playback,"输出方式",()->Route.modes[m.route],()->Route.choose(m));
         link(playback,"音频链路",()->m.song==null?"未播放":"查看详情",()->Route.menu(m));
         link(playback,"输出设备能力",()->"HDMI / USB",()->Route.capabilities(m));
-        if(!Main.PHONE){
+        if(m.television||!Main.PHONE){
             link(playback,"电视 PCM 输出",()->Route.pcmModes[Route.pcmMode(m)],this::fixedPcm);
             link(playback,"环绕增强",this::mixStatus,this::surround);
         }
-        link(playback,"网络预读 · SMB / 在线",()->BUFFER[m.prefs.getInt("prefetch",1)],()->
-            choose("预读目标 · DSD 时长减半",BUFFER,m.prefs.getInt("prefetch",1),i->{
+        link(playback,"网络预读 · SMB / 在线",()->BUFFER[Route.prefetch(m)],()->
+            choose("预读目标 · DSD 时长减半",BUFFER,Route.prefetch(m),i->{
                 m.prefs.edit().putInt("prefetch",i).apply();
                 m.message("下首生效，实际时长受码率和可用内存限制");
             }));
         link(playback,"定时暂停",this::remaining,m.shelf::timer);
         link(playback,"最近播放故障",()->m.prefs.contains("lastFailure")?"查看记录":"暂无",this::failure);
+        link(playback,"恢复播放默认值",()->m.television?"电视":"手机 / 平板",this::restorePlayback);
 
         LinearLayout lyrics=group(right,"歌词");
         lyricsStart=link(lyrics,"字体大小",()->SIZES[size()],()->choose("字体大小",SIZES,size(),i->{
@@ -73,6 +74,16 @@ final class SettingsPage extends MenuPage {
         link(app,"立即检查更新",()->"GitHub",()->m.updates.check(true));
     }
     void open(boolean lyricsFirst){super.open(lyricsFirst?lyricsStart:null);}
+    private void restorePlayback(){
+        String defaults=m.television?"优先 HDMI 多声道，48 kHz 原声道，网络预读 60 秒。":
+            "系统自动输出，跟随音源采样率，网络预读 30 秒。";
+        new LumaDialog(m).setTitle("恢复播放默认值")
+            .setMessage(defaults+"\n关闭并重置环绕增强，保留音乐库、歌词和更新渠道。")
+            .setNegativeButton("取消",null).setPositiveButton("恢复",(d,i)->{
+                Route.resetPlayback(m);
+                m.message("已恢复，重新打开曲目后使用新的输出和预读设置");
+            }).show();
+    }
     private int size(){return Math.max(0,Math.min(3,(m.prefs.getInt("lyricSize",base+3)-base)/3));}
     private int color(){
         int ink=m.prefs.getInt("lyricColor",Main.PEACH);

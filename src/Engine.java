@@ -226,7 +226,7 @@ final class Engine implements Runnable {
             prime=previous==null;
             Runtime heap=Runtime.getRuntime();
             long budget=ReadAhead.budget(heap.maxMemory(),heap.totalMemory()-heap.freeMemory(),ui.lowRam);
-            ahead=new ReadAhead(src,src.size,ms,dsd,ui.prefs.getInt("prefetch",1),
+            ahead=new ReadAhead(src,src.size,ms,dsd,Route.prefetch(ui),
                     budget,request.get()>=0?-1:nextByte);
             highRate=ahead.bytesPerSecond>=ReadAhead.MIB||
                 (library.online!=null&&(hz>=96000||ahead.bytesPerSecond>=384*1024));

@@ -21,11 +21,16 @@ final class Updates {
     private boolean checking,downloading,waiting;
     private int generation;
     private String ready;
-    Updates(Main activity){ui=activity;}
-    boolean testing(){return ui.prefs.getBoolean("testUpdates",false);}
+    private final boolean previewBuild;
+    Updates(Main activity){ui=activity;previewBuild=current().contains("-");}
+    boolean testing(){return ui.prefs.getBoolean("testUpdates",previewBuild);}
     String channel(){return testing()?"测试版":"正式版";}
     void channel(boolean test){
-        if(test==testing())return;
+        if(test==testing()){
+            // Explicitly selecting the build default should also survive a channel change.
+            if(!ui.prefs.contains("testUpdates"))ui.prefs.edit().putBoolean("testUpdates",test).apply();
+            return;
+        }
         if(downloading){ui.message("下载完成后再切换更新渠道");return;}
         generation++;
         checking=false;ready=null;waiting=false;

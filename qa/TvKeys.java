@@ -22,7 +22,12 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    @Override public void onCreate(Bundle b){super.onCreate(b);if(b!=null)retryFlag=b.getString("retry");start();}
+    private boolean mixTest;
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        if(b!=null){retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));}
+        start();
+    }
     void log(String s){Bundle b=new Bundle();b.putString("stream",s+"\n");sendStatus(0,b);}
     void check(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
     void ui(Runnable r)throws Exception{
@@ -361,6 +366,17 @@ public class TvKeys extends Instrumentation {
         LyricSources.Results ranked=new LyricSources.Results();
         ranked.merge(java.util.Arrays.asList(exact,idTimed,idText));
         check(ranked.hits.get(0)==idTimed&&ranked.hits.get(1)==exact,"ID synced > matching synced > ID plain");
+        String karaoke="[00:01]<00:01>ab<00:02>cd\n[00:03]<00:03>ef<00:04>gh";
+        LyricSources.Hit word=new LyricSources.Hit("Moon","Singer/Studio",195,karaoke,2,m);
+        LyricSources.Hit drift=new LyricSources.Hit("Moon","Singer/Studio",192,karaoke,2,m);
+        LyricSources.Hit other=new LyricSources.Hit("Moon (Live)","Singer/Studio",196,karaoke,2,m);
+        LyricSources.Results preferred=new LyricSources.Results();
+        preferred.merge(java.util.Arrays.asList(idTimed,exact,word,drift,other));
+        check(preferred.hits.get(0)==word&&preferred.hits.get(1)==idTimed,"matched words beat direct lines");
+        check(!drift.preferredWords&&!other.preferredWords,"do not upgrade to an unsuitable take");
+        check(Lyrics.quality(karaoke)==3&&Lyrics.quality(text)==2&&Lyrics.quality("abc")==1&&
+            Lyrics.quality("")==0&&Lyrics.quality("[00:01]<00:01>ab\n[00:02]cd")==2,"lyric upgrade quality");
+        log("Word timing priority and cache quality OK");
         check(!LyricMatch.usable("[00:00]暂无歌词\n[00:02]纯音乐，请欣赏",196000),"placeholder");
         check(!LyricMatch.usable("[00:05]a\n[08:00]b",196000),"wrong timeline");
         log("Lyrics OK");
@@ -551,7 +567,7 @@ public class TvKeys extends Instrumentation {
         long end=SystemClock.elapsedRealtime()+6000;
         while(SystemClock.elapsedRealtime()<end){
             android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
-            if(root!=null&&"net.lumadsd.touch".contentEquals(String.valueOf(root.getPackageName()))){
+            if(root!=null&&host.getPackageName().equals(String.valueOf(root.getPackageName()))){
                 for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
                     if(!text.equals(String.valueOf(node.getText()))&&!text.equals(String.valueOf(node.getContentDescription())))continue;
                     android.graphics.Rect r=new android.graphics.Rect();node.getBoundsInScreen(r);
@@ -566,6 +582,29 @@ public class TvKeys extends Instrumentation {
             Thread.sleep(100);
         }
         throw new AssertionError("tap "+text);
+    }
+    void mixPanel()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals("net.lumadsd.keys"),"isolated TV");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).commit();
+        new Catalog(prefs).save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.hasWindowFocus()&&!m.loading,"launch TV");
+        tap("设置");tap("环绕增强");tap("立体声扩展到 5.1");
+        check(m.hdmiSlot.surround==(Route.ENHANCE|Route.DEFAULT_MIX),"preview");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        until(()->m.hdmiSlot.surround==Route.DEFAULT_MIX,"preview rollback");
+        check(Route.pcmMode(m)==Route.AUTO,"cancel preserved output mode");
+        tap("环绕增强");tap("立体声扩展到 5.1");
+        tap("调节中置强度");tap("调节环绕音量");tap("调节空间感");
+        check(m.hdmiSlot.surround!=(Route.ENHANCE|Route.DEFAULT_MIX),"slider input");
+        tap("恢复默认");tap("应用");
+        check(prefs.getInt("stereoSurround",0)==(Route.ENHANCE|Route.DEFAULT_MIX)
+                &&Route.pcmMode(m)==Route.FIXED_51,"save mix");
+        tap("环绕增强");tap("立体声扩展到 5.1");tap("应用");
+        check(prefs.getInt("stereoSurround",0)==Route.DEFAULT_MIX&&Route.pcmMode(m)==Route.FIXED_51,"disable mix");
+        log("Surround preview, rollback, levels, reset and bypass OK");
     }
     void touch()throws Exception{
         host=getTargetContext();
@@ -647,6 +686,7 @@ public class TvKeys extends Instrumentation {
     }
     @Override public void onStart(){
         try{
+            if(mixTest){mixPanel();log("PASS");return;}
             if(Main.PHONE){touch();log("PASS");return;}
             servers();catalog();plugins();lyricResults();seed();launch();lyricScroll();test();log("PASS");
         }catch(Throwable e){

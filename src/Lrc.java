@@ -103,7 +103,7 @@ final class Lrc {
                 for(long time:tags){
                     Line l=merged.computeIfAbsent(time,Line::new);
                     if(l.text.length()<4096)l.append(body);
-                    if(!l.spans.isEmpty())out.words=true;
+                    if(l.spans.size()>1&&l.spans.firstEntry().getValue()<l.spans.lastEntry().getValue())out.words=true;
                 }
             }
         }

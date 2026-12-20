@@ -12,6 +12,7 @@ import org.json.*;
 final class LyricSources {
     static final String[] NAMES={"LRCLIB","QQ 音乐","网易云音乐"};
     static final int ALL=(1<<NAMES.length)-1;
+    static final int NETEASE=1<<2;
     static LyricMatch match(String name,String credits,long ms){
         // Keep kana-containing titles and performers in the original script.
         if((name+credits).matches("(?s).*[ぁ-ヿｦ-ﾟ].*"))
@@ -51,7 +52,7 @@ final class LyricSources {
     }
     static final class Hit {
         final String name,artist,text,source;
-        final boolean timed,direct,words;
+        final boolean timed,direct,words,preferredWords;
         final int seconds,score;
         Hit(String name,String artist,int seconds,String text,int provider,LyricMatch match){
             this(name,artist,seconds,text,provider,match,false);
@@ -62,15 +63,20 @@ final class LyricSources {
             source=NAMES[provider];
             Lrc parsed=Lrc.parse(text);
             timed=parsed.timed&&parsed.lines.size()>1;
-            words=parsed.words;
+            words=timed&&parsed.words;
             score=direct?LyricMatch.EXACT+1+(timed?LyricMatch.SYNC:0):match.score(name,artist,seconds,timed);
+            // Only a close duration and matching credits can displace an exact line track.
+            preferredWords=words&&(direct||score>=0&&match.duration>0&&seconds>0&&
+                Math.abs(Math.round(match.duration/1000.0)-seconds)<=2);
         }
     }
     static final class Results {
         final ArrayList<Hit> hits=new ArrayList<>();
+        Hit previewed;
         int failed;
         void merge(List<Hit> items){
             items.sort(Comparator.comparing((Hit h)->!h.timed)
+                    .thenComparing(h->!h.preferredWords)
                     .thenComparingInt(h->-h.score).thenComparing(h->!h.words).thenComparing(h->h.source));
             Set<String> seen=new HashSet<>();
             for(Hit h:items)if(seen.add(LyricMatch.identity(h.name,h.artist,h.seconds,h.text)))hits.add(h);
@@ -78,15 +84,22 @@ final class LyricSources {
     }
     private final ExecutorService workers=Executors.newFixedThreadPool(NAMES.length);
     void close(){workers.shutdownNow();}
-    Results search(int mask,LyricMatch match,String manual,Target target,BooleanSupplier active)throws InterruptedException{
+    Results search(int mask,LyricMatch match,String manual,Target target,BooleanSupplier active,
+                   java.util.function.Consumer<Hit> preview)throws InterruptedException{
         Results result=new Results();
         List<Hit> found=Collections.synchronizedList(new ArrayList<>());
-        // Prefer the actual recording and avoid broadcasting its title to other providers.
+        // Only query the opted-in word provider when the original has line timing.
         if(manual==null&&target!=null&&target.enabled(mask)){
             Query q=new Query(target.provider,match,null,active,found);
             try{
                 if(q.direct(target.id)){
-                    result.merge(found);return result;
+                    Hit original=found.get(0);
+                    if(original.words||(mask&NETEASE)==0){
+                        result.merge(found);return result;
+                    }
+                    mask=NETEASE;
+                    preview.accept(original);
+                    result.previewed=original;
                 }
             }catch(Exception ignored){/* A failed ID lookup can still use metadata search. */}
         }
@@ -94,12 +107,15 @@ final class LyricSources {
             result.merge(found);return result;
         }
         CompletionService<Boolean> tasks=new ExecutorCompletionService<>(workers);
+        boolean waitForWords=(mask&NETEASE)!=0;
+        long resolved=target!=null&&target.provider==2&&!found.isEmpty()?target.id:0;
         List<Future<Boolean>> pending=new ArrayList<>();
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
         try{
             for(int i=0;i<NAMES.length;i++){
                 if((mask&(1<<i))==0)continue;
                 Query q=new Query(i,match,manual,active,found);
+                q.skipId=resolved;
                 pending.add(tasks.submit(()->{q.run();return true;}));
             }
             int remaining=pending.size();
@@ -108,10 +124,11 @@ final class LyricSources {
                 if(done==null)continue;
                 remaining--;
                 try{done.get();}catch(ExecutionException e){result.failed++;}
-                // Manual search needs the entire list. An exact synced hit cannot be outranked.
+                // A faster line-only response must not cancel a pending YRC search.
                 if(manual==null){
                     synchronized(found){
-                        if(found.stream().anyMatch(h->h.score==LyricMatch.EXACT+LyricMatch.SYNC))break;
+                        if(found.stream().anyMatch(h->h.score==LyricMatch.EXACT+LyricMatch.SYNC&&
+                                (h.preferredWords||!waitForWords)))break;
                     }
                 }
             }
@@ -139,6 +156,7 @@ final class LyricSources {
             if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())throw new InterruptedIOException();
         }
         boolean resolvingId;
+        long skipId;
         String get(String url)throws Exception{
             check();
             HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
@@ -222,13 +240,15 @@ final class LyricSources {
             JSONArray rows=response.getJSONObject("result").optJSONArray("songs");
             if(rows==null)return;
             int attempts=0;
-            for(int i=0;i<rows.length()&&attempts<(manual==null?2:4);i++){
+            for(int i=0;i<rows.length()&&attempts<(manual==null?3:4);i++){
                 JSONObject o=rows.getJSONObject(i);
+                if(o.optLong("id")==skipId)continue;
                 String title=o.getString("name"),artist=credits(o.getJSONArray("artists"));
                 int seconds=(int)Math.round(o.optLong("duration")/1000.0);
                 if(manual==null&&match.score(title,artist,seconds,false)<0)continue;
                 attempts++;
-                if(accept(title,artist,seconds,neteaseText(o.getLong("id")))&&manual==null&&
+                String text=neteaseText(o.getLong("id"));
+                if(accept(title,artist,seconds,text)&&manual==null&&Lrc.parse(text).words&&
                         match.score(title,artist,seconds,false)==LyricMatch.EXACT)return;
             }
         }

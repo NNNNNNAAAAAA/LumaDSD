@@ -9,6 +9,58 @@
 #include <errno.h>
 #include <string.h>
 
+// Stereo only, after resampling to 48 kHz. Keep the main stage undelayed.
+// Each decoder owns its delay line, including during pre-open and handoff.
+typedef struct {
+    float delay[4096],low,band,midPower,sidePower;
+    float center,rear,space;
+    unsigned cursor;
+    int running;
+} Surround;
+static int16_t sample16(float x){
+    if(x>=32767)return 32767;
+    if(x<=-32768)return -32768;
+    return (int16_t)(x+(x<0?-.5f:.5f));
+}
+static void expand_stereo(Surround *s,int16_t *p,int frames,int controls){
+    // The disabled path leaves the original samples byte-identical.
+    if(!controls&&!s->running)return;
+    float center=(controls&255)*.0085f,rear=((controls>>8)&255)*.0065f;
+    float space=((controls>>16)&255)*.01f;
+    s->running=1;
+    for(int i=0;i<frames;i++,p+=6){
+        // Smooth changes over ~10 ms. Never change delay lengths while playing.
+        s->center+=(center-s->center)*.00208f;
+        s->rear+=(rear-s->rear)*.00208f;
+        s->space+=(space-s->space)*.00208f;
+        if(!controls&&s->center<.00001f&&s->rear<.00001f){
+            memset(s,0,sizeof(*s));
+            return;
+        }
+        float mid=(p[0]+p[1])*.5f,side=(p[0]-p[1])*.5f;
+        // Estimate positive L/R correlation. A hard-panned or opposite-phase
+        // signal should not be steered into the center speaker.
+        s->midPower+=(mid*mid-s->midPower)*.0007f;
+        s->sidePower+=(side*side-s->sidePower)*.0007f;
+        float shared=s->midPower-s->sidePower;
+        float c=shared>0?mid*s->center*shared/(s->midPower+s->sidePower+1.f):0;
+        p[0]=sample16(p[0]-.70710678f*c);
+        p[1]=sample16(p[1]-.70710678f*c);
+        p[2]=sample16(c);
+        // LFE stays silent. Suppress bass and bright transients in the rear
+        // feed, then crossfade between short and diffuse reflection patterns.
+        s->low+=(side-s->low)*.016f;
+        s->band+=(side-s->low-s->band)*.62f;
+        unsigned n=s->cursor++;
+        s->delay[n&4095]=s->band;
+        float earlyL=s->delay[(n-576)&4095],earlyR=s->delay[(n-769)&4095];
+        float lateL=.60f*s->delay[(n-1153)&4095]-.25f*s->delay[(n-1931)&4095]+.15f*s->delay[(n-3023)&4095];
+        float lateR=.60f*s->delay[(n-1399)&4095]+.25f*s->delay[(n-2213)&4095]-.15f*s->delay[(n-3263)&4095];
+        p[4]=sample16(s->rear*(earlyL+s->space*(lateL-earlyL)));
+        p[5]=sample16(-s->rear*(earlyR+s->space*(lateR-earlyR)));
+    }
+}
+
 typedef struct {
     JNIEnv *env;
     jobject job;
@@ -20,6 +72,10 @@ typedef struct {
     uint8_t *pcm;
     unsigned allocated;
     SwrContext *swr;
+    Surround *surround;
+    jmethodID controls;
+    jfieldID peaks;
+    int peak[6],measured;
 } Audio;
 static int pull(void *data,uint8_t *buf,int n) {
     Audio *a=data;
@@ -69,7 +125,32 @@ static int send_pcm(Audio *a,AVFrame *f){
         }
     }
     uint8_t *start=a->pcm+drop*a->rendered*a->bytes;
+    if(a->surround){
+        int controls=(*e)->CallIntMethod(e,a->job,a->controls);
+        if((*e)->ExceptionCheck(e))return AVERROR_EXIT;
+        expand_stereo(a->surround,(int16_t*)start,got-drop,controls);
+    }
     int samples=(got-drop)*a->rendered;
+    // Measure the actual PCM submitted by Luma, not microphone or HDMI data.
+    // Publish a single snapshot every half second, without retaining any audio.
+    if(a->peaks){
+        int16_t *p=(int16_t*)start;
+        for(int i=0;i<samples;i+=a->rendered){
+            for(int j=0;j<a->rendered;j++){
+                int v=p[i+j];if(v<0)v=-v;
+                if(v>a->peak[j])a->peak[j]=v;
+            }
+            if(++a->measured==24000){
+                jlong levels=(jlong)a->rendered<<48;
+                for(int j=0;j<a->rendered;j++){
+                    levels|=(jlong)((a->peak[j]*100+32767)/32768)<<(8*j);
+                    a->peak[j]=0;
+                }
+                (*e)->SetLongField(e,a->job,a->peaks,levels);
+                a->measured=0;
+            }
+        }
+    }
     // swr emits native little-endian S32. Android packed 24-bit takes the top three bytes.
     if(a->packed){
         for(int i=0;i<samples;i++){
@@ -192,12 +273,21 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
         if(dop || rate!=-48000 || pcm!=16 || (a.rendered!=2 && a.rendered!=6)){
             err=AVERROR_INVALIDDATA;goto done;
         }
-        if(a.rendered!=6 || a.channels>2){
+        if(a.rendered==6 && a.channels==2){
+            a.controls=(*e)->GetMethodID(e,cls,"surroundControls","()I");
+            if(!a.controls){err=AVERROR_EXIT;goto done;}
+            a.surround=av_mallocz(sizeof(Surround));
+            if(!a.surround){err=AVERROR(ENOMEM);goto done;}
+        }else if(a.rendered!=6 || a.channels>2){
             av_channel_layout_uninit(&layout);
             av_channel_layout_default(&layout,a.rendered);
         }
     }
     a.packed=pcm==24&&!dop;
+    if(rate==-48000&&pcm==16&&(a.rendered==2||a.rendered==6)){
+        a.peaks=(*e)->GetFieldID(e,cls,"lanePeaks","J");
+        if(!a.peaks){err=AVERROR_EXIT;goto done;}
+    }
     jmethodID dsd=(*e)->GetMethodID(e,cls,"dsd","(Ljava/nio/ByteBuffer;IZZ)I");
     if(dop)rate=dec->sample_rate/2;
     a.bytes=rate>0?4:2;
@@ -238,6 +328,9 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
                 if(success)avformat_flush(fmt);
             }else success=av_seek_frame(fmt,idx,ts,AVSEEK_FLAG_BACKWARD)>=0;
             if(success){
+                if(a.surround)memset(a.surround,0,sizeof(Surround));
+                memset(a.peak,0,sizeof(a.peak));a.measured=0;
+                if(a.peaks)(*e)->SetLongField(e,job,a.peaks,0);
                 avcodec_flush_buffers(dec);
                 swr_close(a.swr);
                 if((err=swr_init(a.swr))<0)goto done;
@@ -294,6 +387,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
         }
     }
 done:
+    av_free(a.surround);
     av_free(a.pcm);
     swr_free(&a.swr);
     av_channel_layout_uninit(&layout);

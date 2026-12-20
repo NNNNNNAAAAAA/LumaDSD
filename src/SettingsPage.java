@@ -4,7 +4,8 @@ import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.os.*;
 import android.view.View;
-import android.widget.LinearLayout;
+import android.widget.*;
+import android.content.res.ColorStateList;
 import java.util.ArrayList;
 import net.lumadsd.tv.Catalog.Entry;
 
@@ -23,7 +24,10 @@ final class SettingsPage extends MenuPage {
         link(playback,"输出方式",()->Route.modes[m.route],()->Route.choose(m));
         link(playback,"音频链路",()->m.song==null?"未播放":"查看详情",()->Route.menu(m));
         link(playback,"输出设备能力",()->"HDMI / USB",()->Route.capabilities(m));
-        if(!Main.PHONE)link(playback,"电视 PCM 输出",()->Route.pcmModes[Route.pcmMode(m)],this::fixedPcm);
+        if(!Main.PHONE){
+            link(playback,"电视 PCM 输出",()->Route.pcmModes[Route.pcmMode(m)],this::fixedPcm);
+            link(playback,"环绕增强",this::mixStatus,this::surround);
+        }
         link(playback,"网络预读 · SMB / 在线",()->BUFFER[m.prefs.getInt("prefetch",1)],()->
             choose("预读目标 · DSD 时长减半",BUFFER,m.prefs.getInt("prefetch",1),i->{
                 m.prefs.edit().putInt("prefetch",i).apply();
@@ -81,6 +85,71 @@ final class SettingsPage extends MenuPage {
             apply.accept(i);d.dismiss();
         }).setNegativeButton("取消",null).show();
     }
+    private String mixStatus(){
+        if((m.hdmiSlot.surround&Route.ENHANCE)==0)return "关闭";
+        if(m.route>=2||Route.pcmMode(m)!=Route.FIXED_51)return "待启用固定 5.1";
+        return "开启 · 仅立体声";
+    }
+    void surround(){
+        int saved=m.hdmiSlot.surround;
+        LinearLayout box=m.line(true);
+        box.setPadding(m.px(18),0,m.px(18),0);
+        CheckBox enable=new CheckBox(m);
+        enable.setText("立体声扩展到 5.1");enable.setTextColor(Main.PAPER);
+        enable.setTextSize(0,m.px(16));enable.setChecked((saved&Route.ENHANCE)!=0);
+        enable.setButtonTintList(ColorStateList.valueOf(Main.MINT));
+        enable.setOnFocusChangeListener((v,f)->v.setBackground(m.bg(0xff213542,f?Main.PEACH:0)));
+        m.add(box,enable,-1,42,0);
+        String[] names={"中置强度","环绕音量","空间感"};
+        SeekBar[] sliders=new SeekBar[3];
+        Runnable preview=()->{
+            int mix=enable.isChecked()?Route.ENHANCE:0;
+            for(int i=0;i<3;i++)mix|=sliders[i].getProgress()<<(8*i);
+            m.hdmiSlot.surround=mix;
+        };
+        for(int i=0;i<3;i++){
+            LinearLayout row=m.line(false);m.add(box,row,-1,45,0);
+            m.add(row,m.text(names[i],14,Main.PAPER),82,-1,0);
+            SeekBar bar=sliders[i]=new SeekBar(m);
+            bar.setMax(100);bar.setKeyProgressIncrement(5);
+            bar.setProgressTintList(ColorStateList.valueOf(Main.MINT));
+            bar.setThumbTintList(ColorStateList.valueOf(Main.PEACH));
+            bar.setContentDescription("调节"+names[i]);
+            bar.setOnFocusChangeListener((v,f)->v.setBackground(m.bg(f?0xff344355:0,f?Main.PEACH:0)));
+            m.add(row,bar,0,38,1);m.gap(row,10);
+            int initial=Route.level(saved,i);
+            bar.setProgress(initial);
+            TextView value=m.text(initial+"%",14,Main.MINT);m.add(row,value,48,-1,0);
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onStartTrackingTouch(SeekBar s){}
+                public void onStopTrackingTouch(SeekBar s){}
+                public void onProgressChanged(SeekBar s,int p,boolean user){
+                    value.setText(p+"%");preview.run();
+                }
+            });
+        }
+        enable.setOnCheckedChangeListener((v,checked)->preview.run());
+        boolean fixed=Route.pcmMode(m)==Route.FIXED_51;
+        String note=m.route>=2?"USB 不启用环绕增强。请先切换至 HDMI。":
+            !fixed?"开启并应用后，下首使用固定 5.1（48 kHz / 16 bit）。":
+            "固定 5.1 播放立体声时可试听，左右键调节，返回撤销。";
+        TextView hint=m.text(note+"\n中置取左右共有声，环绕取差异声。原生 5.1 保留原声道。",13,Main.MUTED);
+        hint.setSingleLine(false);hint.setMaxLines(5);m.add(box,hint,-1,-2,0);
+        AlertDialog d=new LumaDialog(m).setTitle("环绕增强").setView(box)
+            .setNegativeButton("取消",null).setNeutralButton("恢复默认",null)
+            .setPositiveButton("应用",(dialog,which)->{
+                SharedPreferences.Editor change=m.prefs.edit().putInt("stereoSurround",m.hdmiSlot.surround);
+                if(enable.isChecked()&&m.route<2&&!fixed)
+                    change.putInt("tvPcmMode",Route.FIXED_51).putBoolean("tvPcm48",true);
+                change.apply();
+            }).create();
+        d.setOnDismissListener(ignored->m.hdmiSlot.surround=m.prefs.getInt("stereoSurround",saved));
+        d.show();
+        d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+            for(int i=0;i<3;i++)sliders[i].setProgress(Route.level(Route.DEFAULT_MIX,i));
+        });
+        enable.requestFocus();
+    }
     private void fixedPcm(){
         choose("电视 PCM 输出",Route.pcmModes,Route.pcmMode(m),mode->{
             Runnable save=()->{
@@ -89,7 +158,7 @@ final class SettingsPage extends MenuPage {
             };
             if(mode==Route.AUTO){save.run();return;}
             String description=mode==Route.FIXED_51?
-                "兼容的 HDMI 功放将持续接收同一格式。保留 5.1 独立声道，立体声只走前置左右，单声道走中置。7.1 将混为 5.1。功放的立体声扩展可能不可用。":
+                "兼容的 HDMI 功放将持续接收同一格式。保留 5.1 独立声道，立体声默认只走前置左右，可选环绕增强。单声道走中置，7.1 混为 5.1。功放的立体声扩展可能不可用。":
                 mode==Route.FIXED_STEREO?"所有音乐将混为双声道，避免多声道直出。如果切换后其他应用也无声，可试用此模式。":
                 "保留音源的声道数，切歌时声道布局可能改变。";
             new LumaDialog(m).setTitle(Route.pcmModes[mode])

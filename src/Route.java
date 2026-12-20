@@ -8,6 +8,7 @@ final class Route {
     // Per player, never shared across activities. A decoder may return a stopped
     // track only until another decoder claims the output or the UI closes it.
     static final class HdmiSlot {
+        volatile int surround;
         private AudioTrack idle;
         private int deviceId;
         private long generation;
@@ -37,6 +38,12 @@ final class Route {
         }
     }
     static final int AUTO=0,FIXED_RATE=1,FIXED_51=2,FIXED_STEREO=3;
+    // Atomic snapshot for audio callbacks: center, rear, space and enable bit.
+    static final int ENHANCE=1<<24,DEFAULT_MIX=40|(35<<8)|(45<<16);
+    static int level(int mix,int i){return Math.min(100,(mix>>(8*i))&255);}
+    static String levels(int mix){
+        return "中置 "+level(mix,0)+"% · 环绕 "+level(mix,1)+"% · 空间 "+level(mix,2)+"%";
+    }
     static final String[] pcmModes={"跟随音源","48 kHz · 原声道","48 kHz · 固定 5.1","48 kHz · 固定立体声"};
     static int pcmMode(Main m){
         int mode=m.prefs.getInt("tvPcmMode",m.prefs.getBoolean("tvPcm48",false)?FIXED_RATE:AUTO);

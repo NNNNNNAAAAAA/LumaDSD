@@ -131,24 +131,43 @@ public final class DeviceCheck extends Instrumentation {
         Library lib=new Library("local","","",dir);
         int i=0;
         try{
-            for(int[] spec:new int[][]{{6,96000},{6,44100},{2,192000},{1,48000},{6,48000}}){
+            // Optional third and fourth fields are the input L/R gains on a common tone.
+            for(int[] spec:new int[][]{{6,96000},{6,44100},{2,192000},{1,48000},{6,48000},
+                    {2,48000,1,1},{2,48000,1,-1},{6,48000},{2,44100,1,0},{2,44100,0,1},
+                    {2,44100,1,0},{2,44100,0,1},{2,44100}}){
+                host.hdmiSlot.surround=i>=5&&i<10?Route.ENHANCE|Route.DEFAULT_MIX:0;
                 int ch=spec[0],rate=spec[1],data=ch*rate*2;
                 ByteBuffer w=ByteBuffer.allocate(44+data).order(ByteOrder.LITTLE_ENDIAN);
                 w.putInt(0x46464952).putInt(data+36).putInt(0x45564157).putInt(0x20746d66);
                 w.putInt(16).putShort((short)1).putShort((short)ch).putInt(rate).putInt(data);
                 w.putShort((short)(2*ch)).putShort((short)16).putInt(0x61746164).putInt(data);
-                for(int n=0;n<rate;n++)for(int c=1;c<=ch;c++)
-                    w.putShort((short)(5000*Math.sin(2*Math.PI*100*c*n/rate)));
+                for(int n=0;n<rate;n++)for(int c=1;c<=ch;c++){
+                    int gain=spec.length==2?1:spec[c+1];
+                    int tone=spec.length==2?c:1;
+                    w.putShort((short)(gain*5000*Math.sin(2*Math.PI*100*tone*n/rate)));
+                }
                 String path="Matrix"+(++i)+".wav";
                 try(FileOutputStream file=new FileOutputStream(new File(dir,path))){file.write(w.array());}
                 // isMusicActive can outlive the just-stopped track by several mixer cycles.
                 for(int wait=0;i>1&&wait<50&&host.audio.isMusicActive();wait++)Thread.sleep(100);
                 play(lib,new Song("test",path),i,0,0,0);
                 String expected=ch==6?"123456":ch==2?"120000":"001000";
+                if(spec.length==4){
+                    if(spec[2]==0)expected=i>10?"010000":"010011";
+                    else if(spec[3]==0)expected=i>10?"100000":"100011";
+                    else expected=spec[3]==1?"111000":"110011";
+                }
                 if(!expected.equals(host.markers()))throw new AssertionError("matrix "+i);
+                long peaks=host.song.lanePeaks;
+                if((peaks>>>48)!=6)throw new AssertionError("missing peaks");
+                for(int lane=0;lane<6;lane++)
+                    if((((peaks>>>(8*lane))&255)>0)!=(expected.charAt(lane)!='0'))
+                        throw new AssertionError("meter "+i+" lane "+lane);
+                if(i==5)host.nativeCrc=host.crc.getValue();
+                if(i==8&&host.nativeCrc!=host.crc.getValue())throw new AssertionError("native 5.1 changed");
             }
-            log("All five formats shared one 48 kHz PCM16 5.1 track");
-        }finally{host.hdmiSlot.clear();host.prefs.edit().remove("tvPcmMode").apply();}
+            log("Shared 48 kHz PCM16 track, center, difference, left, right and native 5.1 bypass OK");
+        }finally{host.hdmiSlot.surround=0;host.hdmiSlot.clear();host.prefs.edit().remove("tvPcmMode").apply();}
     }
     private void runCases()throws Exception{
         String mode=args.getString("mode","local");
@@ -285,7 +304,7 @@ final class Main extends ContextWrapper {
     Engine song;
     String failure,notice,routeInfo,report,fault="";
     volatile boolean rebuffered;
-    long retry,frames,position,lastWrite;
+    long retry,frames,position,lastWrite,nativeCrc;
     volatile long verified;
     final java.util.zip.CRC32 crc=new java.util.zip.CRC32();
     int crossings;

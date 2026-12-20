@@ -40,6 +40,24 @@ final class Engine implements Runnable {
     private volatile long drainUntil;
     private int stride;
     int pcmBits,pcmChannels;
+    boolean stereo51;
+    volatile long lanePeaks;
+    private String levels(){
+        long values=lanePeaks;
+        if(values==0)return "";
+        String[] channels={"左","右","中置","低频","左环绕","右环绕"};
+        StringBuilder text=new StringBuilder("\n应用送出峰值 · 最近 0.5 秒");
+        for(int i=0;i<(values>>>48);i++)
+            text.append(i%3==0?"\n":"    ").append(channels[i]).append(' ').append((values>>>(8*i))&255).append('%');
+        return text.toString();
+    }
+    int surroundControls(){
+        int mix=ui.hdmiSlot.surround;
+        return stereo51&&(mix&Route.ENHANCE)!=0?mix:0;
+    }
+    String outputLabel(){
+        return surroundControls()!=0?"PCM  48 kHz / 16 bit  ·  5.1 环绕增强":output;
+    }
     private int lockedDevice;
     private long outputToken;
     private volatile boolean switching;
@@ -229,6 +247,7 @@ final class Engine implements Runnable {
             if(Route.supports51(hdmi)){
                 preferred=hdmi;
                 lockedDevice=hdmi.getId();
+                stereo51=ch==2;
                 mapping=ch==2?"立体声 · 仅前置左右":ch==1?"单声道 · 仅中置":
                     ch==6?"保留原始 5.1 声道":channels(ch)+" → 5.1";
                 ch=6;
@@ -314,7 +333,7 @@ final class Engine implements Runnable {
                 if(held)prepareOutput();
                 initialUnderruns=track.getUnderrunCount();
                 output=(raw?"DoP  ":"PCM  ")+khz(rate)+(fp?" / Float":" / "+pcmBits+" bit")+"  ·  "+(ch==6?Route.layout(mask):channels(ch));
-                ui.post(this,()->ui.playing(input,output,image));
+                ui.post(this,()->ui.playing(input,outputLabel(),image));
                 return raw?Integer.MAX_VALUE:pcmBits==16?-rate:rate;
             }catch(Exception ex){release();}
         }
@@ -371,9 +390,11 @@ final class Engine implements Runnable {
         }catch(RuntimeException ignored){}
         String stats=a==null?"":"\n"+(library.online!=null?a.onlineStats():a.stats())+stalls();
         try{if(t!=null)stats+="\n本曲输出欠载    "+Math.max(0,t.getUnderrunCount()-initialUnderruns)+" 次";}catch(RuntimeException ignored){}
+        int mix=surroundControls();
+        String lanes=mix==0?mapping:"立体声 → 环绕增强 · LFE 静音\n"+Route.levels(mix);
         return "音源    "+input+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
             "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+
-            (mapping.isEmpty()?"":"\n"+mapping)+stats+
+            (lanes.isEmpty()?"":"\n"+lanes)+levels()+stats+
             (mixer?"\nUSB 混音器偏好已应用":"")+(route>=3?"\n位完美通路检查已开启":"");
     }
     private void hold(){

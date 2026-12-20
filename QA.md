@@ -10,6 +10,8 @@
 
 固定 5.1 可在已确认支持 HDMI 六声道的空闲设备上使用 `adb shell am instrument -w -r -e mode hdmiswitch net.lumadsd.check/net.lumadsd.tv.DeviceCheck` 检查。测试依次合成 96 kHz 和 44.1 kHz 六声道、192 kHz 立体声、48 kHz 单声道及六声道，要求共用同一条 48 kHz PCM16 六声道音轨。静音前的声道标识应依次为 `123456`、`123456`、`120000`、`001000`、`123456`。
 
+同一测试还检查增强开启时的同相、反相、仅左、仅右输入，关闭后分别复测左右和 44.1 kHz 立体声，核对每个声道的峰值和前后两次原生 5.1 的 PCM 校验值。使用独立电视导航测试包，在空闲模拟器前台运行 `adb shell am instrument -w -r -e mix 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys`，检查环绕调节预览、返回撤销、重置、保存和关闭。
+
 ## 准备
 
 按 [README](README.md) 配置 JDK、Android SDK 和 Python。使用 Windows PowerShell 7，先构建对应架构的开发包，得到调试签名、第三方依赖和原生库。每次修改原生代码后重新构建。

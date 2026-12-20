@@ -86,6 +86,7 @@ public class Main extends Activity {
         updates=new Updates(this);
         scale=PHONE?Math.min(getResources().getDisplayMetrics().widthPixels/382f,getResources().getDisplayMetrics().heightPixels/615f):Math.min(getResources().getDisplayMetrics().widthPixels/960f,getResources().getDisplayMetrics().heightPixels/540f);
         prefs=getSharedPreferences("library",MODE_PRIVATE);local=new File(getExternalFilesDir(null),"Music");
+        hdmiSlot.surround=prefs.getInt("stereoSurround",Route.DEFAULT_MIX);
         route=prefs.getInt("route",0);shelf=new Shelf(this);lyrics=new Lyrics(this);online=new Online(this);
         audio=getSystemService(AudioManager.class);
         focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTR).setOnAudioFocusChangeListener(change->{
@@ -269,8 +270,9 @@ public class Main extends Activity {
             if(len>0&&!bar.isPressed())bar.setProgress((int)Math.min(1000,at*1000/len));
             long ahead=song.bufferedMs();
             if(len>0)bar.setSecondaryProgress((int)Math.min(1000,(at+ahead)*1000/len));
-            if(song.library.online!=null&&len>0&&!song.output.isEmpty()){
-                String value="输出   "+song.output+"   ·   预读约 "+ahead/1000+" 秒";
+            boolean showAhead=song.library.online!=null&&len>0;
+            if((showAhead||song.stereo51)&&!song.output.isEmpty()){
+                String value="输出   "+song.outputLabel()+(showAhead?"   ·   预读约 "+ahead/1000+" 秒":"");
                 if(!value.contentEquals(format.getText()))format.setText(value);
             }
         }
@@ -493,7 +495,7 @@ public class Main extends Activity {
         cancelWarm();
         lyrics.reset();lyricSpace(true);
         bar.setProgress(0);bar.setSecondaryProgress(0);
-        trackInfo(current.input,current.output,null,true);
+        trackInfo(current.input,current.outputLabel(),null,true);
     }
     void begin(int at,long resume,Engine prior){
         Song selected=queue.get(at);

@@ -62,6 +62,9 @@ final class Lyrics {
             }
         };
         list.setAdapter(rows);m.add(panel,list,-1,0,1);
+        list.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(b-t!=ob-ot&&b>t&&current>=0&&hold==0)center(false);
+        });
         list.setOnItemClickListener((v,row,i,id)->{
             if(m.song!=null&&lrc.timed){m.song.seek(lrc.lines.get(i).at-lrc.offset-delta-origin);hold=0;}
         });
@@ -70,21 +73,38 @@ final class Lyrics {
         version++;lrc=new Lrc();current=highlight=-1;key="";origin=delta=hold=0;
         label.setText("正在查找歌词…");rows.notifyDataSetChanged();
     }
+    private void repaint(int line){
+        if(line<0||line>=lrc.lines.size())return;
+        View v=list.getChildAt(line-list.getFirstVisiblePosition());
+        if(v!=null)rows.getView(line,v,list);
+    }
+    private void center(boolean adjacent){
+        int target=Math.max(0,list.getHeight()/2-m.px(26));
+        View row=list.getChildAt(current-list.getFirstVisiblePosition());
+        // Never animate through the entire song on load, seek or focus changes.
+        if(adjacent&&row!=null&&!list.hasFocus())
+            list.smoothScrollBy(row.getTop()-target,200);
+        else list.setSelectionFromTop(current,target);
+    }
     void update(long pos){
         if(!lrc.timed||panel.getVisibility()!=View.VISIBLE)return;
         point=pos+delta+origin;
         int line=lrc.index(point);
         int h=line<0?-1:lrc.lines.get(line).highlight(point+lrc.offset);
-        boolean scroll=line!=current;
-        if(line!=current||highlight!=h){
-            current=line;highlight=h;rows.notifyDataSetChanged();
+        int previous=current;
+        boolean scroll=line!=previous;
+        if(scroll||highlight!=h){
+            current=line;highlight=h;
+            // A full adapter refresh lets a TV ListView restore its old selection
+            // (often row zero) on every word. Only rebind the affected views.
+            if(scroll)repaint(previous);
+            repaint(line);
         }
-        if(hold>0&&SystemClock.uptimeMillis()>=hold){hold=0;scroll=true;}
-        if(scroll&&line>=0&&hold==0){
-            int target=Math.max(0,list.getHeight()/2-m.px(26));
-            if(!list.hasFocus())list.smoothScrollToPositionFromTop(line,target,240);
-            else list.setSelectionFromTop(line,target);
-        }
+        boolean follow=hold>0&&SystemClock.uptimeMillis()>=hold;
+        if(follow)hold=0;
+        if(hold!=0||(!scroll&&!follow))return;
+        if(line>=0)center(!follow&&previous>=0&&line==previous+1);
+        else if(previous>=0)list.setSelectionFromTop(0,0);
     }
     File cache(Song s){
         return new File(m.getFilesDir(),UUID.nameUUIDFromBytes(s.key().getBytes(StandardCharsets.UTF_8))+".lrc");
@@ -105,10 +125,11 @@ final class Lyrics {
             if(version!=v)return;
             lrc=parsed;current=highlight=-1;origin=base;hold=0;
             source=parsed.lines.isEmpty()?(raw.isEmpty()?labelText:"暂无歌词"):labelText+(parsed.timed?"":" · 纯文本");
-            refreshLabel();rows.notifyDataSetChanged();list.setSelection(0);
+            refreshLabel();rows.notifyDataSetChanged();
             if(!Main.PHONE&&parsed.lines.isEmpty()&&panel.getVisibility()==View.VISIBLE)m.expand(false);
             if(Main.PHONE)m.lyricSpace(!parsed.lines.isEmpty());
             update(job.position());
+            if(current<0)list.setSelectionFromTop(0,0);
         });
     }
     void refreshLabel(){label.setText(source+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms"));}

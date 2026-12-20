@@ -25,6 +25,7 @@ final class Engine implements Runnable {
     volatile boolean seeking,buffering=true;
     private long stalledSince,stallNanos;
     private int stalls;
+    private volatile long stalledAt=-1;
     private int initialUnderruns;
     private byte[] picture;
     volatile AudioTrack track;
@@ -109,6 +110,8 @@ final class Engine implements Runnable {
         return t==null?0:Integer.toUnsignedLong(t.getPlaybackHeadPosition());
     }
     long position(){
+        long frozen=stalledAt;
+        if(frozen>=0)return frozen;
         try{return track==null||rate==0?offset:offset+Math.max(0,head()-base)*1000/rate;}
         catch(Exception ignored){return offset;}
     }
@@ -150,6 +153,7 @@ final class Engine implements Runnable {
                 count=a.read(b,at,n,wait);
                 if(count==ReadAhead.PENDING){
                     hold();prepareOutput();beginStall();buffering=prime=true;
+                    if(library.online!=null)a.stalled(stalls);
                     ui.post(this,ui::syncPlayer);
                     count=a.read(b,at,n);
                 }
@@ -198,7 +202,8 @@ final class Engine implements Runnable {
             long budget=ReadAhead.budget(heap.maxMemory(),heap.totalMemory()-heap.freeMemory(),ui.lowRam);
             ahead=new ReadAhead(src,src.size,ms,dsd,ui.prefs.getInt("prefetch",1),
                     budget,request.get()>=0?-1:nextByte);
-            highRate=ahead.bytesPerSecond>=ReadAhead.MIB;
+            highRate=ahead.bytesPerSecond>=ReadAhead.MIB||
+                (library.online!=null&&(hz>=96000||ahead.bytesPerSecond>=384*1024));
             if(cancelled){ahead.close();return 0;}
         }
         String format=dsd?("DSD"+Math.round(hz*8/44100.0)+(codec.equals("dst")?" · DST":"")):
@@ -304,12 +309,13 @@ final class Engine implements Runnable {
         return a==null?0:a.bufferedMs();
     }
     private synchronized void beginStall(){
+        stalledAt=position();
         stalls++;stalledSince=System.nanoTime();
     }
     private synchronized void endStall(){
         if(stalledSince==0)return;
         stallNanos+=System.nanoTime()-stalledSince;
-        stalledSince=0;
+        stalledSince=0;stalledAt=-1;
     }
     private synchronized String stalls(){
         long ns=stallNanos+(stalledSince==0?0:System.nanoTime()-stalledSince);
@@ -329,7 +335,7 @@ final class Engine implements Runnable {
                 }
             }
         }catch(RuntimeException ignored){}
-        String stats=a==null?"":"\n"+a.stats()+stalls();
+        String stats=a==null?"":"\n"+(library.online!=null?a.onlineStats():a.stats())+stalls();
         try{if(t!=null)stats+="\n本曲输出欠载    "+Math.max(0,t.getUnderrunCount()-initialUnderruns)+" 次";}catch(RuntimeException ignored){}
         return "音源    "+input+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
             "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+stats+
@@ -390,7 +396,8 @@ final class Engine implements Runnable {
             if(boundary)return 0;
             if(prime&&ahead!=null&&request.get()<0){
                 prime=false;
-                ahead.prime(highRate?2500:1200,()->request.get()>=0);
+                if(library.online!=null)ahead.primeOnline(stalledSince==0?0:stalls,highRate,()->request.get()>=0||cancelled);
+                else ahead.prime(highRate?2500:1200,()->request.get()>=0);
                 endStall();
             }
             while(data.hasRemaining()&&ready()){
@@ -490,7 +497,7 @@ final class Engine implements Runnable {
             // The producer closes the handle after any in-flight read. Never block the UI on SMB.
             if(ahead!=null){
                 if(error!=null&&!cancelled)diagnostics="\n"+(library.online!=null?
-                        ahead.stats().replace("SMB","HTTPS"):ahead.stats())+stalls();
+                        ahead.onlineStats():ahead.stats())+stalls();
                 ahead.close();
             }
             else if(src!=null)try{src.close();}catch(Exception ignored){}

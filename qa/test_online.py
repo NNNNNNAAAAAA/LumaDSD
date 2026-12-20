@@ -17,7 +17,7 @@ final class OnlineCheck {
     static final int M=1024*1024;
     static final byte[] song=new byte[3*M+54321];
     static int calls=0;
-    static boolean truncate,wrongOffset,redirect;
+    static boolean truncate,wrongOffset,redirect,changed;
     static Response respond(Interceptor.Chain chain)throws IOException{
         calls++;
         Request req=chain.request();
@@ -32,6 +32,10 @@ final class OnlineCheck {
         Response.Builder b=new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("OK");
         if(redirect&&segment)return b.code(302).header("Location","https://example.org/song.m4a")
             .body(ResponseBody.create(null,new byte[0])).build();
+        if(!segment){
+            if(start>0)assert "\"same\"".equals(req.header("If-Match"));
+            b.header("ETag",changed?"\"different\"":"\"same\"");
+        }
         return b.code(206).header("Content-Range","bytes "+(wrongOffset?start+1:start)+"-"+end+"/"+song.length)
             .body(ResponseBody.create(null,Arrays.copyOfRange(song,start,end+(truncate?0:1)))).build();
     }
@@ -44,6 +48,7 @@ final class OnlineCheck {
         File part=new File(args[0],"test.part");
         try(WebAudio stream=open()){
             assert stream.size==song.length;
+            assert !stream.refreshStream();
             String ext=OfflineFile.write(stream,stream.size,part,()->false,p->{});
             assert ext.equals("m4a")&&calls==4;
             assert Arrays.equals(song,Files.readAllBytes(part.toPath()));
@@ -52,6 +57,18 @@ final class OnlineCheck {
                 assert stream.read(buf,offset,313)==313;
                 assert Arrays.equals(buf,Arrays.copyOfRange(song,offset,offset+313));
             }
+        }
+        try(WebAudio stream=new WebAudio("https://example.org/large.flac",host->{})){
+            byte[] buf=new byte[5000];
+            assert stream.read(buf,0,5000)==5000;
+            assert stream.refreshStream();
+            assert stream.read(buf,5000,5000)==5000;
+            assert Arrays.equals(buf,Arrays.copyOfRange(song,5000,10000));
+            changed=true;
+            assert stream.refreshStream();
+            try{stream.read(buf,10000,5000);throw new AssertionError("accepted changed file");}
+            catch(ReadAhead.Permanent expected){}
+            changed=false;
         }
         for(int i=0;i<2;i++){
             truncate=i==0;wrongOffset=i==1;

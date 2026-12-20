@@ -1,5 +1,6 @@
 # Only files in this public project belong in Git.
 local/
+/Luma-*.js
 out/
 dist/
 *.apk

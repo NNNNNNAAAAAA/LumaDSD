@@ -15,7 +15,8 @@ class StreamTest {
     static final byte[] data=new byte[29*B+321];
     static class Remote implements ReadAhead.Source {
         final CountDownLatch blocked=new CountDownLatch(1),resume=new CountDownLatch(1),done=new CountDownLatch(1);
-        int stall=-1,failures,closes,reads,chunk=B,reopens;
+        int stall=-1,failures,closes,reads,chunk=B,reopens,refreshes;
+        public boolean refreshStream(){refreshes++;return true;}
         boolean replaced;
         public void reopen()throws IOException{
             reopens++;
@@ -76,6 +77,26 @@ class StreamTest {
     public static void main(String[] args)throws Exception{
         new Random(41).nextBytes(data);
         offline();
+        Remote web=new Remote();
+        web.stall=4;
+        try(ReadAhead a=web.open(0)){
+            assert web.blocked.await(2,TimeUnit.SECONDS);
+            a.stalled(1);
+            a.primeOnline(0,true,()->false);
+            assert web.refreshes==0;
+            a.stalled(2);
+            web.resume.countDown();
+            a.primeOnline(2,true,()->false);
+            assert a.bufferedMs()>=15000&&web.refreshes==1;
+            exact(a,0,B);
+            a.stalled(3);
+            a.primeOnline(3,true,()->false);
+            assert a.bufferedMs()>=25000&&web.refreshes==1;
+            exact(a,B,3*B);
+            assert a.onlineStats().contains("KiB/s");
+        }
+        web.check();
+        System.out.println("PASS: progressive online refill, single refresh and byte continuity");
         assert ReadAhead.limit(B,true,1,128L<<20)==15*B;
         assert ReadAhead.limit(B,false,1,128L<<20)==30*B;
         assert ReadAhead.limit(B,false,0,128L<<20)==10*B;

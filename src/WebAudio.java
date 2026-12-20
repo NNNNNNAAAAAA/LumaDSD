@@ -134,6 +134,12 @@ final class WebAudio implements ReadAhead.Source {
     private static final String PLAYER="LumaDSD/1.0 (Android; audio player)";
     private static final long SEGMENT=1024L*1024;
     private String etag;
+    private boolean rangeSupported,refresh;
+    // Called only by the reader thread. Defer closing the old response until
+    // read() runs outside the queue lock. Only resume a verified byte range.
+    public boolean refreshStream(){
+        return refresh=fixed==null&&rangeSupported&&etag!=null&&size>0&&position>0&&position<size;
+    }
     private final Session network;
     long size=-1;
     static String unsupported(String link){
@@ -221,6 +227,7 @@ final class WebAudio implements ReadAhead.Source {
                             ||length>=0&&length!=responseEnd-at)
                         throw new ReadAhead.Permanent("服务器返回的音频范围不一致，请重新播放");
                 }
+                rangeSupported=r.code()==206;
                 in=r.body().byteStream();position=at;response=r;return;
             }finally{if(r!=response)r.close();}
         }
@@ -229,6 +236,7 @@ final class WebAudio implements ReadAhead.Source {
     public int read(byte[] b,long at,int n)throws IOException{
         network.check();
         if(size>0&&at>=size)return -1;
+        if(refresh){refresh=false;close();}
         if(position!=at||response==null||position==responseEnd)connect(at,false);
         if(responseEnd>0)n=(int)Math.min(n,responseEnd-at);
         int count=in.read(b,0,n);

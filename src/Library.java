@@ -236,6 +236,7 @@ final class Library {
                 throw e;
             }
         }
+        public boolean refreshStream(){return web!=null&&web.refreshStream();}
         public void reopen()throws IOException{
             if(web!=null){web.reopen();return;}
             if(local())throw new IOException("Not a network source");

@@ -266,7 +266,12 @@ public class Main extends Activity {
             clock.setText(song.reconnecting()?"重连中 · "+time(at):song.seeking&&!song.paused?
                 "定位中 · "+time(at):song.buffering&&!song.paused?"缓冲中 · "+time(at):time(at)+" / "+(len==0?"--:--":time(len)));
             if(len>0&&!bar.isPressed())bar.setProgress((int)Math.min(1000,at*1000/len));
-            if(len>0)bar.setSecondaryProgress((int)Math.min(1000,(at+song.bufferedMs())*1000/len));
+            long ahead=song.bufferedMs();
+            if(len>0)bar.setSecondaryProgress((int)Math.min(1000,(at+ahead)*1000/len));
+            if(song.library.online!=null&&len>0&&!song.output.isEmpty()){
+                String value="输出   "+song.output+"   ·   预读约 "+ahead/1000+" 秒";
+                if(!value.contentEquals(format.getText()))format.setText(value);
+            }
         }
         if(song!=null){
             if(resumed)lyrics.update(song.position());

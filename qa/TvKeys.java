@@ -155,6 +155,48 @@ public class TvKeys extends Instrumentation {
     int y(ListView list)throws Exception{
         int[] v={0};ui(()->v[0]=list.getSelectedView().getTop());return v[0];
     }
+    void lyricScroll()throws Exception{
+        Lyrics lyrics=m.lyrics;
+        ListView list=lyrics.list;
+        StringBuilder text=new StringBuilder();
+        for(int i=0;i<180;i++)text.append("[").append(i/60).append(":")
+                .append(i%60<10?"0":"").append(i%60).append("]line ").append(i).append("\n");
+        ui(()->{
+            lyrics.reset();lyrics.lrc=Lrc.parse(text.toString());lyrics.rows.notifyDataSetChanged();
+            m.expand(true);
+        });
+        until(()->list.getChildCount()>1,"lyrics ready");
+        ui(()->{list.requestFocusFromTouch();lyrics.update(96000);});
+        until(()->list.getFirstVisiblePosition()>75&&list.getSelectedItemPosition()==96,"late lyrics");
+        ui(()->{
+            m.play.requestFocus();
+            list.setOnScrollListener(new AbsListView.OnScrollListener(){
+                public void onScrollStateChanged(AbsListView view,int state){}
+                public void onScroll(AbsListView view,int start,int count,int total){
+                    if(count>0)lowest=Math.min(lowest,start);
+                }
+            });
+        });
+        for(int i=97;i<103;i++){
+            final int at=i;
+            ui(()->lyrics.update(at*1000L));
+            Thread.sleep(260);
+        }
+        ui(()->{
+            check(lowest>75&&list.getFirstVisiblePosition()<=102&&list.getLastVisiblePosition()>=102,"lyric jump "+lowest);
+            list.setOnScrollListener(null);
+            lyrics.hold=SystemClock.uptimeMillis()+3500;
+            lyrics.update(147000);
+        });
+        Thread.sleep(160);
+        ui(()->{check(list.getLastVisiblePosition()<147,"manual lyric hold");lyrics.hold=1;lyrics.update(147000);});
+        until(()->list.getFirstVisiblePosition()>125&&list.getLastVisiblePosition()>=147,"resume lyrics");
+        ui(()->lyrics.update(2000));
+        until(()->list.getFirstVisiblePosition()<=2,"backward seek");
+        ui(()->{m.expand(false);lyrics.reset();});
+        log("Lyrics follow, manual hold and seek OK");
+    }
+    int lowest=Integer.MAX_VALUE;
     void test()throws Exception{
         final int left=KeyEvent.KEYCODE_DPAD_LEFT,right=KeyEvent.KEYCODE_DPAD_RIGHT,
             down=KeyEvent.KEYCODE_DPAD_DOWN,up=KeyEvent.KEYCODE_DPAD_UP,back=KeyEvent.KEYCODE_BACK,
@@ -585,7 +627,7 @@ public class TvKeys extends Instrumentation {
     @Override public void onStart(){
         try{
             if(Main.PHONE){touch();log("PASS");return;}
-            servers();catalog();plugins();lyricResults();seed();launch();test();log("PASS");
+            servers();catalog();plugins();lyricResults();seed();launch();lyricScroll();test();log("PASS");
         }catch(Throwable e){
             while(e.getCause()!=null){log("caused "+e);e=e.getCause();}log("FAIL "+e);
             for(StackTraceElement line:e.getStackTrace())if(line.getClassName().startsWith("net.lumadsd."))log(line.toString());

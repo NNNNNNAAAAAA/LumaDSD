@@ -10,6 +10,7 @@ final class ReadAhead implements Closeable {
     interface Source extends Closeable {
         int read(byte[] dst,long position,int length) throws IOException;
         void reopen() throws IOException;
+        default boolean refreshStream(){return false;}
     }
     static final class Permanent extends IOException {
         final boolean reset;
@@ -37,6 +38,8 @@ final class ReadAhead implements Closeable {
     private long since,lastMs,peakMs,waitingSince,waitNanos;
     private int retries,recoveries;
     private boolean reconnecting;
+    private boolean refreshRequested,refreshed;
+    private long transferBytes,transferNanos;
 
     static int limit(long bps,boolean dsd,int mode,long heap){
         int seconds=mode==0?10:mode==2?60:30;
@@ -95,6 +98,10 @@ final class ReadAhead implements Closeable {
                     while(!closed&&(position<0||error!=null||queue.size()>=capacity/BLOCK||position+buffered>=size))wait();
                     if(closed)return;
                     at=position+buffered;epoch=generation;
+                    if(refreshRequested){
+                        refreshRequested=false;
+                        if(!refreshed)refreshed=source.refreshStream();
+                    }
                     block=spare.pollFirst();
                     if(block==null)block=new Block();
                     since=System.nanoTime();
@@ -118,7 +125,8 @@ final class ReadAhead implements Closeable {
                     }
                 }
                 synchronized(this){
-                    lastMs=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-since);
+                    long elapsed=System.nanoTime()-since;
+                    lastMs=TimeUnit.NANOSECONDS.toMillis(elapsed);
                     peakMs=Math.max(peakMs,lastMs);since=0;
                     if(reconnecting&&failure==null)recoveries++;
                     reconnecting=false;
@@ -126,6 +134,7 @@ final class ReadAhead implements Closeable {
                     if(epoch!=generation||queue.size()>=capacity/BLOCK)continue;
                     if(failure!=null){error=failure;spare.addLast(block);}
                     else{
+                        transferBytes+=count;transferNanos+=elapsed;
                         block.start=0;block.end=count;
                         queue.addLast(block);buffered+=count;
                     }
@@ -190,8 +199,21 @@ final class ReadAhead implements Closeable {
     }
     // Start promptly on a slow share. Short songs and the end of a file need no extra wait.
     synchronized void prime(long waitMs,BooleanSupplier superseded) throws InterruptedException{
+        prime(3,waitMs,superseded);
+    }
+    // Online files can be well below 1 MiB/s even at 192 kHz. A short
+    // fixed timeout would repeatedly restart after only a second of audio.
+    void primeOnline(int stalls,boolean high,BooleanSupplier superseded) throws InterruptedException{
+        int seconds=stalls==0?(high?6:3):stalls==1?8:stalls==2?15:25;
+        long timeout=stalls==0?(high?4000:1500):stalls==1?6500:stalls==2?12000:18000;
+        prime(seconds,timeout,superseded);
+    }
+    synchronized void stalled(int count){
+        if(count==2&&!refreshed)refreshRequested=true;
+    }
+    private synchronized void prime(int seconds,long waitMs,BooleanSupplier superseded) throws InterruptedException{
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(waitMs);
-        long wanted=Math.min(capacity,bytesPerSecond>0?3*bytesPerSecond:BLOCK);
+        long wanted=Math.min(capacity,bytesPerSecond>0?seconds*bytesPerSecond:BLOCK);
         while(!closed&&position>=0&&error==null&&position+buffered<size&&buffered<wanted&&queue.size()<capacity/BLOCK){
             long left=deadline-System.nanoTime();
             if(left<=0||superseded.getAsBoolean())return;
@@ -206,6 +228,12 @@ final class ReadAhead implements Closeable {
     synchronized int maxBytes(){return capacity;}
     synchronized long waitedMs(){
         return TimeUnit.NANOSECONDS.toMillis(waitNanos+(waitingSince==0?0:System.nanoTime()-waitingSince));
+    }
+    synchronized String onlineStats(){
+        long elapsed=transferNanos+(since==0?0:System.nanoTime()-since);
+        long speed=elapsed==0?0:(long)(transferBytes*1e9/elapsed);
+        return stats().replace("SMB","在线")+"\n平均读取 / 曲目均需    "+speed/1024+" / "+bytesPerSecond/1024+
+            " KiB/s"+(refreshed?" · 已重建请求":"");
     }
     synchronized String stats(){
         long current=since==0?lastMs:TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-since);

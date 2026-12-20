@@ -24,7 +24,7 @@ final class SettingsPage extends MenuPage {
         link(playback,"音频链路",()->m.song==null?"未播放":"查看详情",()->Route.menu(m));
         link(playback,"输出设备能力",()->"HDMI / USB",()->Route.capabilities(m));
         if(!Main.PHONE)toggle(playback,"固定 48 kHz PCM","tvPcm48",false,this::fixedPcm);
-        link(playback,"SMB 预读",()->BUFFER[m.prefs.getInt("prefetch",1)],()->
+        link(playback,"网络预读 · SMB / 在线",()->BUFFER[m.prefs.getInt("prefetch",1)],()->
             choose("预读目标 · DSD 时长减半",BUFFER,m.prefs.getInt("prefetch",1),i->{
                 m.prefs.edit().putInt("prefetch",i).apply();
                 m.message("下首生效，实际时长受码率和可用内存限制");

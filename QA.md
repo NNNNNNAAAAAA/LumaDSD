@@ -67,7 +67,7 @@ adb -s $device uninstall net.lumadsd.keys
 
 在空闲模拟器上先构建 mobile64，再执行 `python qa/build_check.py touch`。安装 `local/check-touch.apk`，执行 `adb -s $device shell am instrument -w -r net.lumadsd.touch/net.lumadsd.tv.TvKeys`。测试包只操作本包的虚构数据，不申请联网权限。它在前台点击在线曲目、合唱者、收藏列表、本地曲目和设置，检查未播放曲目的来源记录，以及取消歌曲收藏后艺术家仍然保留。应看到 Touch favorites OK 和 PASS。
 
-在关闭音频的空闲模拟器上可给上述测试附加参数 `-e retry 1`，放在测试类名之前。测试会请求音频焦点，仅播放合成的 12 秒静音 WAV。先验证停用源保留断点，再让文件暂时缺失，恢复后点「重试」，检查同步歌词、调整歌词偏移、清除故障记录。
+手机测试打包需可调用 ffmpeg。在关闭音频的空闲模拟器上可给上述测试附加参数 `-e retry 1`，放在测试类名之前。测试会请求音频焦点，使用合成的 12 秒静音 WAV 和 FLAC。先验证停用源保留断点，再让文件暂时缺失，恢复后点「重试」，检查同步歌词、偏移、实时伴奏开关、拒绝向 NAS 提交本地曲目、暂停时切换伴奏文件和恢复原唱、清除故障记录。
 
 ## 跨版本数据
 

@@ -15,6 +15,9 @@ final class Engine implements Runnable {
     final Library library;
     volatile Song item;
     final String path;
+    final Library backing;
+    volatile boolean vocalCut,stereoSource;
+    boolean returning;
     final int route;
     private volatile Library.Input src;
     private volatile ReadAhead ahead;
@@ -73,7 +76,10 @@ final class Engine implements Runnable {
     private long fileMs;
     private boolean restart;
     Engine(Main m,Library lib,Song s){
-        ui=m;library=lib;item=s;path=s.path;route=m.route;
+        this(m,lib,s,null,s.path);
+    }
+    Engine(Main m,Library lib,Song s,Library backing,String path){
+        ui=m;library=lib;item=s;this.path=path;this.backing=backing;route=m.route;
         if(item.mp3())item.original(m.prefs.getBoolean(item.tagKey(),false));
     }
     void begin(Engine prior,long resume){
@@ -107,6 +113,7 @@ final class Engine implements Runnable {
         }catch(Exception|LinkageError ignored){return false;}
     }
     void tag(int key,byte[] raw){
+        if(backing!=null)return;
         String value=new String(raw,java.nio.charset.StandardCharsets.UTF_8).trim();
         if(value.isEmpty())return;
         if(key==4){embedded=value;return;}
@@ -215,6 +222,10 @@ final class Engine implements Runnable {
     }
     int output(String codec,int ch,int hz,int bits,long ms,byte[] image){
         if(!waitTurn())return 0;
+        stereoSource=ch==2;
+        if(backing!=null&&(!stereoSource||route>=3||!"flac".equals(codec)||hz!=44100)){
+            error="AI 伴奏格式不匹配，请重新生成";return 0;
+        }
         fileMs=ms;
         duration=Math.max(0,(item.to>0?item.to:ms)-item.from);
         if(ms>0&&item.from>=ms){error="分轨时间超出文件";return 0;}
@@ -355,6 +366,8 @@ final class Engine implements Runnable {
     }
     long checkpoint(){
         if(restart)return 0;
+        long pending=request.get();
+        if(paused&&pending>=item.from)return pending-item.from;
         return written==0&&offset==0?startPosition:position();
     }
     long bufferedMs(){
@@ -392,7 +405,7 @@ final class Engine implements Runnable {
         try{if(t!=null)stats+="\n本曲输出欠载    "+Math.max(0,t.getUnderrunCount()-initialUnderruns)+" 次";}catch(RuntimeException ignored){}
         int mix=surroundControls();
         String lanes=mix==0?mapping:"立体声 → 环绕增强 · LFE 静音\n"+Route.levels(mix);
-        return "音源    "+input+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
+        return "音源    "+input+(backing!=null?" · NAS AI 伴奏":vocalCut?" · 本机减弱人声":"")+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
             "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+
             (lanes.isEmpty()?"":"\n"+lanes)+levels()+stats+
             (mixer?"\nUSB 混音器偏好已应用":"")+(route>=3?"\n位完美通路检查已开启":"");
@@ -432,6 +445,7 @@ final class Engine implements Runnable {
         base+=written/stride;
         written=offset=startPosition=0;
         duration=Math.max(0,(next.to>0?next.to:fileMs)-next.from);
+        vocalCut=false;
         item=next;
         transition="同文件连续分轨";
         try{initialUnderruns=track.getUnderrunCount();}catch(RuntimeException ignored){}
@@ -544,7 +558,8 @@ final class Engine implements Runnable {
         if(cancelled){releasePrior(false);return;}
         String diagnostics="";
         try{
-            src=library.new Input(path,true,network);
+            Library playback=backing==null?library:backing;
+            src=playback.new Input(path,true,network);
             if(src.size<0){request.set(-1);startPosition=0;}
             String result=stream(src.size,false);
             if(error==null&&!boundary){

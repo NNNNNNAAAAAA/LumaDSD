@@ -749,6 +749,26 @@ public class TvKeys extends Instrumentation {
         ui(()->{check(m.song.position()<8000,"retry position");m.pause(true);m.expand(true);});
         tap("歌词设置");tap("歌词提前 0.2 秒");
         until(()->m.lyrics.delta==200,"lyrics adjustment");
+        Engine original=m.song;
+        long start=original.position();
+        tap("伴奏");tap("本机实时 · 减弱居中人声");
+        check(m.song==original&&original.vocalCut&&original.paused,"local mode keeps paused track");
+        tap("实时伴奏");tap("原唱");
+        check(m.song==original&&!original.vocalCut&&original.paused,"original restored in place");
+        tap("伴奏");tap("NAS AI · 使用或生成伴奏");
+        check(m.song==original&&!original.vocalCut&&original.paused,"no NAS writes from local tracks");
+        File backing=new File(m.local,"backing.flac");
+        try(InputStream in=host.getAssets().open("backing.flac")){
+            java.nio.file.Files.copy(in,backing.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        ui(()->m.karaoke.switchFile(original,original.library,"backing.flac",false));
+        until(()->m.song!=null&&m.song.backing!=null&&m.song.output.length()>0&&m.song.paused,"AI backing");
+        check(m.song.item==original.item&&Math.abs(m.song.position()-start)<120&&m.lyrics.delta==200,"AI timeline");
+        tap("AI 伴奏");tap("原唱");
+        until(()->m.song!=null&&m.song.backing==null&&m.song.output.length()>0,"original file");
+        check(m.song.item==original.item&&m.song.paused&&Math.abs(m.song.position()-start)<120&&m.lyrics.delta==200,
+            "restored paused original, position and lyrics");
+        log("Real-time cut, NAS guard and backing file round trip OK");
         ui(()->{m.clearQueue();m.expand(false);});
         tap("设置");tap("最近播放故障");tap("清除记录");
         until(()->!m.prefs.contains("lastFailure"),"clear report");

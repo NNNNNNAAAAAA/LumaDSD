@@ -39,6 +39,7 @@ public class Main extends Activity {
     long resumeMs,lastSaved;
     Shelf shelf;
     Lyrics lyrics;
+    final Karaoke karaoke=new Karaoke(this);
     Engine warm;
     final ExecutorService extras=Executors.newFixedThreadPool(2);
     String dir="",playingDir="",playingFile="";
@@ -119,14 +120,15 @@ public class Main extends Activity {
             left.setGravity(Gravity.CENTER_HORIZONTAL);
             add(body,left,-1,0,1);left.setVisibility(View.GONE);
             LinearLayout back=line(false);add(left,back,-1,42,0);
-            add(back,button("‹  曲目列表",()->expand(false)),104,41,0);
+            add(back,button("‹ 曲目列表",()->expand(false)),86,41,0);
             add(back,new Space(this),0,1,1);
+            add(back,karaoke.button(),64,40,0);gap(back,6);
             lyricMode=button("全屏歌词",()->{
                 if(lyrics.lrc.lines.isEmpty()){lyrics.settings();return;}
                 immersive=!immersive;lyricSpace(true);
             });
-            add(back,lyricMode,88,40,0);gap(back,8);
-            add(back,button("歌曲选项",shelf::current),88,40,0);
+            add(back,lyricMode,78,40,0);gap(back,6);
+            add(back,button("歌曲选项",shelf::current),78,40,0);
             gap(left,6);
         }else{
             left.setGravity(Gravity.TOP);add(body,left,338,-1,0);gap(body,40);
@@ -165,6 +167,7 @@ public class Main extends Activity {
             gap(left,8);
             LinearLayout options=line(false);add(left,options,-1,35,0);
             add(options,button("歌词",()->expand(lyrics.panel.getVisibility()!=View.VISIBLE)),0,-1,1);
+            gap(options,7);add(options,karaoke.button(),0,-1,1);
             gap(options,7);add(options,button("歌曲选项",shelf::current),0,-1,1);
             gap(options,7);add(options,button("音频链路",()->Route.menu(this)),0,-1,1);
         }
@@ -249,6 +252,7 @@ public class Main extends Activity {
         playerPanel.setVisibility(open?View.VISIBLE:View.GONE);
     }
     void syncPlayer(){
+        karaoke.refresh();
         if(shelf.browsing())shelf.page.highlight();
         if(!PHONE)return;
         miniTitle.setText(title.getText());miniPlay.setText(play.getText());
@@ -530,11 +534,18 @@ public class Main extends Activity {
         status.setText((s.artist.isEmpty()?(song.paused?"已暂停":"正在播放"):s.artist)+"    /    "+(index+1)+"  ·  "+queue.size());
     }
     void playing(String src,String out,byte[] image){
+        if(song.backing!=null||song.returning){
+            source.setText("音源   "+src+(song.backing!=null?"  ·  AI 伴奏":""));
+            format.setText("输出   "+out);
+            playingStatus();syncPlayer();
+            return;
+        }
         trackInfo(src,out,image,false);
     }
     void trackInfo(String src,String out,byte[] image,boolean continued){
         Engine job=song;Song s=job.item;
         title.setText(s.title);playingStatus();
+        karaoke.refresh();
         source.setText("音源   "+src);format.setText("输出   "+out);
         if(!continued)sleeve.cover(image);
         syncPlayer();
@@ -635,6 +646,7 @@ public class Main extends Activity {
     }
     protected void onStop(){super.onStop();hdmiSlot.clear();if(!PHONE&&song!=null)pause(true);}
     protected void onDestroy(){
+        karaoke.close();
         hdmiSlot.clear();
         if(sources!=null)sources.clearHome();
         if(online!=null)online.close();

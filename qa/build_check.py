@@ -75,6 +75,9 @@ def build(abi):
                     wav.setparams((2,2,44100,0,'NONE',''))
                     wav.writeframes(bytes(44100*4*12))
                 extra.append((silence,'assets/retry.wav'))
+                backing=Path(tmp)/'backing.flac'
+                sp.run(['ffmpeg','-nostdin','-v','error','-i',str(silence),str(backing)],check=True)
+                extra.append((backing,'assets/backing.flac'))
                 for lib in ('libffmpeg.so','libluma.so'):
                     extra.append((tv/'pack/lib/arm64-v8a'/lib,'lib/arm64-v8a/'+lib))
             package(Path(tmp),abi,xml,

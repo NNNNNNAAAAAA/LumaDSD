@@ -61,8 +61,43 @@ static void expand_stereo(Surround *s,int16_t *p,int frames,int controls){
     }
 }
 
+// Attenuate only the middle band of the shared stereo signal. Preserve
+// bass, high frequencies and the L-R difference. Process before upmixing.
+typedef struct {
+    float low,high,wet,bass,treble,ramp;
+    int bits;
+} VocalCut;
+static void reduce_vocal(VocalCut *v,void *data,int frames,int enabled){
+    if(!enabled&&!v->wet)return;
+    for(int i=0;i<frames;i++,data=(uint8_t*)data+(v->bits==16?4:8)){
+        float l,r;
+        if(!v->bits){l=((float*)data)[0];r=((float*)data)[1];}
+        else if(v->bits==16){l=((int16_t*)data)[0]/32768.f;r=((int16_t*)data)[1]/32768.f;}
+        else {l=((int32_t*)data)[0]/2147483648.f;r=((int32_t*)data)[1]/2147483648.f;}
+        float mid=(l+r)*.5f;
+        v->low+=v->bass*(mid-v->low);
+        v->high+=v->treble*(mid-v->high);
+        v->wet+=enabled?v->ramp:-v->ramp;
+        if(v->wet>1)v->wet=1;
+        if(v->wet<=0){v->low=v->high=v->wet=0;return;}
+        float shared=(v->high-v->low)*v->wet*.94f;
+        l=av_clipf(l-shared,-1.f,1.f);
+        r=av_clipf(r-shared,-1.f,1.f);
+        if(!v->bits){((float*)data)[0]=l;((float*)data)[1]=r;}
+        else if(v->bits==16){
+            ((int16_t*)data)[0]=sample16(l*32768.f);
+            ((int16_t*)data)[1]=sample16(r*32768.f);
+        }else{
+            ((int32_t*)data)[0]=l>=1?INT32_MAX:(int32_t)(l*2147483648.f);
+            ((int32_t*)data)[1]=r>=1?INT32_MAX:(int32_t)(r*2147483648.f);
+        }
+    }
+}
+
 typedef struct {
     JNIEnv *env;
+    VocalCut cut;
+    jfieldID vocal;
     jobject job;
     jmethodID read,write;
     jbyteArray array;
@@ -111,6 +146,10 @@ static int send_pcm(Audio *a,AVFrame *f){
     int drop=(int)FFMIN(a->skip,got);
     a->skip-=drop;
     if(drop==got)return got;
+    if(a->vocal){
+        int enabled=(*e)->GetBooleanField(e,a->job,a->vocal);
+        reduce_vocal(&a->cut,a->pcm+drop*2*a->bytes,got-drop,enabled);
+    }
     // Keep stereo exactly on FL/FR and mono on C. Pad after resampling and
     // dithering so the other lanes remain digital silence, including after seek.
     if(a->rendered==6 && a->channels<=2){
@@ -284,6 +323,15 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
         }
     }
     a.packed=pcm==24&&!dop;
+    if(!dop&&a.channels==2&&(*e)->GetIntField(e,job,(*e)->GetFieldID(e,cls,"route","I"))<3){
+        a.vocal=(*e)->GetFieldID(e,cls,"vocalCut","Z");
+        if(!a.vocal){err=AVERROR_EXIT;goto done;}
+        float hz=abs(rate);
+        a.cut.bits=pcm;
+        a.cut.ramp=1.f/(hz*.025f);
+        a.cut.bass=650.f/(hz+325.f);
+        a.cut.treble=42000.f/(hz+42000.f);
+    }
     if(rate==-48000&&pcm==16&&(a.rendered==2||a.rendered==6)){
         a.peaks=(*e)->GetFieldID(e,cls,"lanePeaks","J");
         if(!a.peaks){err=AVERROR_EXIT;goto done;}
@@ -329,6 +377,7 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
             }else success=av_seek_frame(fmt,idx,ts,AVSEEK_FLAG_BACKWARD)>=0;
             if(success){
                 if(a.surround)memset(a.surround,0,sizeof(Surround));
+                a.cut.low=a.cut.high=a.cut.wet=0;
                 memset(a.peak,0,sizeof(a.peak));a.measured=0;
                 if(a.peaks)(*e)->SetLongField(e,job,a.peaks,0);
                 avcodec_flush_buffers(dec);

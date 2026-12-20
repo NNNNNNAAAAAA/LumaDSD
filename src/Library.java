@@ -129,6 +129,9 @@ final class Library {
         checkAddress();
         return new SmbFile("smb://"+address+"/"+relative,context());
     }
+    Library share(String name){
+        return new Library(server(address)+"/"+name,login,pass,null);
+    }
     static String ext(String s){int dot=s.lastIndexOf('.');return dot<0?"":s.substring(dot+1).toLowerCase(Locale.ROOT);}
     static boolean audio(String s){return !s.endsWith("/")&&ext(s).matches("dsf|dff|dsd|flac|ape|tak|wav|wv|alac|m4a|aiff|aif|tta|mp3|ogg|opus|aac|wma");}
     static class Folder {

@@ -1,5 +1,20 @@
 # 播放回归测试
 
+## 电视切到后台
+
+在关闭音频输出的 x86_64 模拟器上执行以下检查。测试包只使用生成的静音 WAV，和电视导航测试共用独立包名。将设备参数替换为模拟器的实际编号。
+
+```powershell
+.\build.ps1 -Variants tv64 -Emulator
+python qa/build_check.py focus
+adb -s emulator-5554 install -r local/check-focus.apk
+adb -s emulator-5554 shell am instrument -w -r -e focus 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys
+```
+
+播放中回桌面和暂停后回桌面都应释放 AudioTrack、取消下一曲预读、保留队列与断点。回到前台或重新取得焦点时应保持暂停，手动播放后才恢复。测试另行模拟焦点丢失。真机复测时，在后台用 `adb shell dumpsys audio` 确认当前焦点栈中无 Luma，再用其他应用验证实际出声。历史日志中的焦点申请记录不表示仍持有焦点。
+
+## 其他播放检查
+
 电视导航和手机触控测试均覆盖设备默认值。测试包含电视夜间模式、Leanback、手机触摸屏、无设备特征时的安装包回退、旧版固定采样率开关、显式关闭项和手动更新渠道。恢复播放默认值后应保留曲库及歌词偏好，并保持 USB 与 DoP 不受电视 PCM 设置影响。
 
 在 ARM64 或兼容 ARM64 的模拟器上，先构建 tv64 开发版再执行 `python qa/build_check.py keys`。此测试包不申请网络权限。安装后运行 `adb shell am instrument -w -r net.lumadsd.keys/net.lumadsd.tv.TvKeys`。应依次看到 Servers OK、Sources OK、PASS。测试使用模拟响应检查两种私人服务器的登录、搜索、歌单、原文件请求、配置加密和地址约束，另覆盖受限网络回调、脚本超时恢复、歌单解析、两类脚本的曲目解析和电视导航。网络实播另用无声模拟器，选择有权使用的音频，检查拒绝域名、重新授权、定位、断点和停用音源。

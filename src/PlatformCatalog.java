@@ -92,6 +92,7 @@ final class PlatformCatalog {
         switch(key){
             case "wy":
                 title=s.getString("name");mid=s.get("id");artist=names(s.optJSONArray("artists"));
+                if(s.optLong("duration")>0)info.put("duration",Math.round(s.optLong("duration")/1000.0));
                 JSONObject a=s.optJSONObject("album");
                 if(a!=null){album=a.optString("name");info.put("albumId",a.opt("id"));}
                 break;
@@ -101,6 +102,7 @@ final class PlatformCatalog {
                 artist=s.optString(find?"ARTIST":"artist");album=s.optString(find?"ALBUM":"album");break;
             case "tx":
                 if(!find)s=s.getJSONObject("data");
+                if(s.optInt("interval")>0)info.put("duration",s.optInt("interval"));
                 mid=s.get("songmid");title=s.getString("songname");artist=names(s.optJSONArray("singer"));
                 info.put("songId",s.opt("songid"));album=s.optString("albumname");break;
             case "kg":

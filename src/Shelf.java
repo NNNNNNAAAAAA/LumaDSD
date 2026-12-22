@@ -76,10 +76,11 @@ final class Shelf {
         for(Entry e:m.catalog.entries)if(m.prefs.getBoolean("scan."+e.id,false))auto.add(e);
         if(!auto.isEmpty())scan(auto,false);
     }
-    void remember(){
-        if(m.song==null)return;
+    long remember(){
+        if(m.song==null)return m.resumeMs;
         long pos=m.song.checkpoint();
         m.prefs.edit().putString("last",m.song.item.key()).putLong("resume",pos).apply();
+        return pos;
     }
     void select(String title,String[] names,IntConsumer action){
         if(names.length==0){m.message("这里还没有内容");return;}

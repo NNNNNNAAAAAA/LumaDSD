@@ -63,12 +63,13 @@ def package(tmp, name, xml, sources, resources=(), assets=()):
 
 
 def build(abi):
-    if abi in ('keys','touch'):
+    if abi in ('keys','touch','focus'):
         with TemporaryDirectory(dir='local') as tmp:
-            tv = Path('out/mobile64' if abi=='touch' else 'out/tv64-debug')
-            xml=keys_manifest if abi=='keys' else keys_manifest.replace('net.lumadsd.keys','net.lumadsd.touch').replace('landscape','portrait')
+            tv = Path({'touch':'out/mobile64','keys':'out/tv64-debug','focus':'out/tv64-emu'}[abi])
+            arch = 'x86_64' if abi=='focus' else 'arm64-v8a'
+            xml=keys_manifest if abi!='touch' else keys_manifest.replace('net.lumadsd.keys','net.lumadsd.touch').replace('landscape','portrait')
             extra=[]
-            if abi=='touch':
+            if abi in ('touch','focus'):
                 import wave
                 silence=Path(tmp)/'retry.wav'
                 with wave.open(str(silence),'wb') as wav:
@@ -79,11 +80,11 @@ def build(abi):
                 sp.run(['ffmpeg','-nostdin','-v','error','-i',str(silence),str(backing)],check=True)
                 extra.append((backing,'assets/backing.flac'))
                 for lib in ('libffmpeg.so','libluma.so'):
-                    extra.append((tv/'pack/lib/arm64-v8a'/lib,'lib/arm64-v8a/'+lib))
+                    extra.append((tv/'pack/lib'/arch/lib,'lib/'+arch+'/'+lib))
             package(Path(tmp),abi,xml,
                     [tv/'Variant.java','qa/TvKeys.java',*sorted(Path('src').glob('*.java'))],[tv/'res.zip'],
                     [('assets/bridge.js','assets/bridge.js'),
-                     (tv/'pack/lib/arm64-v8a/libsource.so','lib/arm64-v8a/libsource.so'),*extra])
+                     (tv/'pack/lib'/arch/'libsource.so','lib/'+arch+'/libsource.so'),*extra])
         return
     arch = {'tv32':'armeabi-v7a','tv64':'arm64-v8a','mobile64':'arm64-v8a'}[abi]
     with TemporaryDirectory(dir='local') as tmp:
@@ -122,5 +123,5 @@ def build(abi):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('variant',choices=['tv32','tv64','mobile64','keys','touch'])
+    parser.add_argument('variant',choices=['tv32','tv64','mobile64','keys','touch','focus'])
     build(parser.parse_args().variant)

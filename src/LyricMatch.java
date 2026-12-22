@@ -23,8 +23,8 @@ final class LyricMatch {
         return artist.split("[/;、]",2)[0].trim();
     }
     // A small fallback for common names on Android 8/9 without public ICU transliteration.
-    private static final String TRAD="愛風雲夢歸鄉這個們為時過來說後應還對無聽樂聲讓誰見髮發與藝會變長開關間緣雙萬國歲淚歡專輕語輝藍紅綠東兒華寶義傷亂裏裡體頭現場純鄭鄧陳劉黃張楊羅趙鍾馬謝馮吳葉蘇許盧龍孫蕭齊溫賴鳳麗傑倫寧偉榮強蘭軍潔傳學儀韻曉靜凱軒詩賢鋒爾";
-    private static final String SIMPLE="爱风云梦归乡这个们为时过来说后应还对无听乐声让谁见发发与艺会变长开关间缘双万国岁泪欢专轻语辉蓝红绿东儿华宝义伤乱里里体头现场纯郑邓陈刘黄张杨罗赵钟马谢冯吴叶苏许卢龙孙萧齐温赖凤丽杰伦宁伟荣强兰军洁传学仪韵晓静凯轩诗贤锋尔";
+    private static final String TRAD="愛風雲夢歸鄉這個們為時過來說後應還對無聽樂聲讓誰見髮發與藝會變長開關間緣雙萬國歲淚歡專輕語輝藍紅綠東兒華寶義傷亂裏裡體頭現場純鄭鄧陳劉黃張楊羅趙鍾馬謝馮吳葉蘇許盧龍孫蕭齊溫賴鳳麗傑倫寧偉榮強蘭軍潔傳學儀韻曉靜凱軒詩賢鋒爾樣著";
+    private static final String SIMPLE="爱风云梦归乡这个们为时过来说后应还对无听乐声让谁见发发与艺会变长开关间缘双万国岁泪欢专轻语辉蓝红绿东儿华宝义伤乱里里体头现场纯郑邓陈刘黄张杨罗赵钟马谢冯吴叶苏许卢龙孙萧齐温赖凤丽杰伦宁伟荣强兰军洁传学仪韵晓静凯轩诗贤锋尔样着";
     static String basicFold(String value){
         StringBuilder out=new StringBuilder(value);
         for(int i=0;i<value.length();i++){
@@ -63,6 +63,20 @@ final class LyricMatch {
         if(gap>(exact?4:2))return -1;
         // Only compare timing quality after title, performer and duration pass.
         return (exact?EXACT:4)+(synced?SYNC:0)-(int)gap;
+    }
+    // Allow a different intro/outro only as a last resort. Never rescale by total runtime.
+    int alternateGap(String name,String credits,int seconds){
+        if(duration<=0||seconds<=0||title.isEmpty()||artist.isEmpty())return 0;
+        long gap=Math.abs(Math.round(duration/1000.0)-seconds);
+        if(gap<=4||gap>25||gap*10000>duration)return 0;
+        return title.equalsIgnoreCase(fold.apply(normalize(name)))&&
+            artist.equalsIgnoreCase(fold.apply(normalize(credits)))?(int)gap:0;
+    }
+    boolean fitsAlternate(Lrc parsed){
+        if(!parsed.timed||parsed.lines.size()<2)return false;
+        Lrc.Line last=parsed.lines.get(parsed.lines.size()-1);
+        long end=last.spans.isEmpty()?last.at:Math.max(last.at,last.spans.lastKey());
+        return end-parsed.offset<=duration&&parsed.lines.get(0).at-parsed.offset>=-5000;
     }
     static boolean synchronizedText(String text){
         Lrc parsed=Lrc.parse(text);

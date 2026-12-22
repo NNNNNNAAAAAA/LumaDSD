@@ -22,10 +22,10 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean mixTest;
+    private boolean mixTest,focusTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        if(b!=null){retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));}
+        if(b!=null){retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
         start();
     }
     void log(String s){Bundle b=new Bundle();b.putString("stream",s+"\n");sendStatus(0,b);}
@@ -774,8 +774,51 @@ public class TvKeys extends Instrumentation {
         until(()->!m.prefs.contains("lastFailure"),"clear report");
         log("Retry, resume, lyrics adjustment and failure history OK");
     }
+    void audioFocus()throws Exception{
+        host=getTargetContext();
+        check(!Main.PHONE&&host.getPackageName().equals("net.lumadsd.keys"),"isolated TV test");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).putBoolean("online",false).commit();
+        new Catalog(prefs).save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        host.deleteDatabase("tracks.db");
+        Intent launch=new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        m=(Main)startActivitySync(launch);
+        until(()->m.resumed&&!m.loading,"launch");
+        java.util.ArrayList<Song> tracks=new java.util.ArrayList<>();
+        for(String file:new String[]{"silent.wav","next.wav"}){
+            try(InputStream in=host.getAssets().open("retry.wav")){
+                java.nio.file.Files.copy(in,new File(m.local,file).toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            tracks.add(new Song("qa",file));
+        }
+        ui(()->m.play(tracks,0));
+        for(int pass=0;pass<2;pass++){
+            until(()->m.song!=null&&m.song.position()>650&&m.warm!=null,"play and preload");
+            Engine active=m.song,next=m.warm;
+            android.media.AudioTrack track=active.track;
+            int epoch=m.playbackEpoch;
+            boolean pauseFirst=pass==1;
+            ui(()->{if(pauseFirst)m.pause(true);check(m.moveTaskToBack(true),"Home");});
+            until(()->m.playbackEpoch>epoch&&m.song==null&&m.warm==null&&active.cancelled&&next.cancelled&&
+                track.getState()==android.media.AudioTrack.STATE_UNINITIALIZED,"release output");
+            long saved=m.resumeMs;
+            check(saved>=600&&prefs.getLong("resume",-1)==saved&&m.index==0,"saved position");
+            ui(()->{m.start(1);check(m.song==null&&m.index==0,"blocked background start");});
+            log("Home paused="+pauseFirst+" released, saved="+saved);
+            ui(()->host.startActivity(launch));
+            until(()->m.resumed&&m.hasWindowFocus(),"return");
+            ui(()->{check(m.song==null,"no autoplay");m.toggle();});
+            until(()->m.song!=null&&!m.song.buffering&&m.song.position()>=saved,"manual resume");
+        }
+        Engine current=m.song;
+        ui(()->m.focusChanged(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT));
+        until(()->current.cancelled&&current.track==null&&m.song==null,"focus loss");
+        ui(()->{m.focusChanged(android.media.AudioManager.AUDIOFOCUS_GAIN);check(m.song==null,"no focus autoplay");});
+        log("Manual resume and focus loss OK");
+    }
     @Override public void onStart(){
         try{
+            if(focusTest){audioFocus();log("PASS");return;}
             if(mixTest){mixPanel();log("PASS");return;}
             if(Main.PHONE){touch();log("PASS");return;}
             servers();catalog();plugins();lyricResults();seed();launch();playbackProfiles();lyricScroll();test();log("PASS");

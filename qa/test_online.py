@@ -18,7 +18,66 @@ final class OnlineCheck {
     static final byte[] song=new byte[3*M+54321];
     static int calls=0;
     static boolean truncate,wrongOffset,redirect,changed;
+    static final String SHARE="https://1drv.ms/u/c/example/file";
+    static int downloads;
+    static String redirectTo,content,mime;
+    static int status;
+    static Response source(Request req) {
+        downloads++;
+        HttpUrl u=req.url();
+        assert req.header("Authorization")==null&&req.header("Referer")==null;
+        Response.Builder out=new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("OK");
+        if(u.host().equals("1drv.ms")){
+            assert "1".equals(u.queryParameter("download"))&&u.queryParameterValues("download").size()==1;
+            assert "keep+".equals(u.queryParameter("e"))&&u.fragment()==null;
+            return out.code(301).header("Location",redirectTo).body(ResponseBody.create(null,"")).build();
+        }
+        if(u.host().equals("onedrive.live.com")&&u.encodedPath().equals("/share")){
+            assert "opaque".equals(u.queryParameter("redeem"));
+            return out.code(302).header("Location","/personal/file.js?x=1").body(ResponseBody.create(null,"")).build();
+        }
+        if(u.host().equals("example.org"))assert u.queryParameter("download")==null;
+        return out.code(status).header("Content-Type",mime).body(ResponseBody.create(null,content)).build();
+    }
+    static void denied(String url,int max,int count)throws IOException{
+        int start=downloads;
+        try{SourceDownload.fetch(url,max);throw new AssertionError("unexpected import");}
+        catch(IOException expected){assert downloads-start==count;}
+    }
+    static void imports()throws Exception{
+        String shared=SHARE+"?download=0&e=keep%2B#unused";
+        redirectTo="https://onedrive.live.com/share?redeem=opaque";
+        content="/** demo */\nmodule.exports={};";mime="application/javascript";status=200;
+        assert SourceDownload.fetch(shared,327680).equals(content)&&downloads==3;
+        assert SourceDownload.fetch("https://example.org/source.js",327680).equals(content);
+        denied(shared,5,3);
+        denied("https://1drv.ms/f/c/example/folder",50,0);
+        for(int code:new int[]{401,403,404,410,429,500}){status=code;denied(shared,327680,3);}
+        status=200;
+        mime="text/html; charset=utf-8";denied(shared,327680,3);
+        mime="text/plain";
+        for(String invalid:new String[]{"\ufeff  <html>login</html>","<Error/>","","a\0b"}){
+            content=invalid;denied(shared,327680,3);
+        }
+        for(String location:new String[]{"http://onedrive.live.com/path","https://login.live.com/enter",
+            "https://onedrive.live.com.evil.example/a","https://127.0.0.1/a","https://user@onedrive.live.com/a",
+            "https://onedrive.live.com:444/a",SHARE+"?e=keep%2B&download=1"}){
+            redirectTo=location;denied(shared,327680,1);
+        }
+        status=302;denied("https://example.org/source.js",327680,1);
+        Class<?> jar=Class.forName("net.lumadsd.tv.SourceDownload$Visit");
+        java.lang.reflect.Constructor<?> ctor=jar.getDeclaredConstructor();ctor.setAccessible(true);
+        CookieJar visit=(CookieJar)ctor.newInstance();
+        HttpUrl drive=HttpUrl.get("https://onedrive.live.com/personal/file");
+        visit.saveFromResponse(drive,Collections.singletonList(Cookie.parse(drive,"anon=demo; Domain=live.com; Path=/; Secure")));
+        assert visit.loadForRequest(drive).size()==1;
+        assert visit.loadForRequest(HttpUrl.get("https://example.storage.live.com/file")).isEmpty();
+        assert ((CookieJar)ctor.newInstance()).loadForRequest(drive).isEmpty();
+        assert WebAudio.client.cookieJar()==CookieJar.NO_COOKIES;
+        System.out.println("PASS: OneDrive, redirect scope, HTML/login/size rejection, per-download cookie isolation");
+    }
     static Response respond(Interceptor.Chain chain)throws IOException{
+        if(chain.request().header("Range")==null)return source(chain.request());
         calls++;
         Request req=chain.request();
         boolean segment=req.url().host().endsWith(".bilivideo.com");
@@ -43,6 +102,7 @@ final class OnlineCheck {
         return new WebAudio("https://cdn.bilivideo.com/audio.m4s",host->{});
     }
     public static void main(String[] args)throws Exception{
+        imports();
         new Random(2).nextBytes(song);
         System.arraycopy("ftypisom".getBytes("US-ASCII"),0,song,4,8);
         File part=new File(args[0],"test.part");
@@ -92,5 +152,5 @@ with TemporaryDirectory() as tmp:
     cp = os.pathsep.join([tmp, str(root / "local/libs/*"), str(sdk)])
     subprocess.run(["javac", "-encoding", "UTF-8", "--release", "11", "-cp", cp, "-d", tmp,
                     folder / "OnlineCheck.java", folder / "WebAudio.java", src / "ReadAhead.java",
-                    src / "OfflineFile.java"], check=True)
+                    src / "OfflineFile.java",src / "SourceDownload.java"], check=True)
     subprocess.run(["java", "-ea", "-cp", cp, "net.lumadsd.tv.OnlineCheck", tmp], check=True)

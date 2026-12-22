@@ -92,6 +92,18 @@ class CoreTest {
         assert tagged.score("故乡","歌手甲",284,true)>=0;
         assert tagged.score(full,"歌手甲",284,false)<tagged.score("故乡","歌手甲",286,true);
         assert tagged.score(full,"歌手甲",284,true)>tagged.score("故乡","歌手甲",284,true);
+        LyricMatch alt=new LyricMatch("同樣","歌手甲",253991);
+        assert alt.alternateGap("同样","歌手甲",273)==19;
+        assert alt.alternateGap("同样","歌手乙",273)==0;
+        assert alt.alternateGap("同样 (Live)","歌手甲",273)==0;
+        assert alt.alternateGap("同样","歌手甲",258)==0;
+        assert alt.alternateGap("同样","歌手甲",283)==0;
+        assert !alt.fitsAlternate(Lrc.parse("plain"));
+        assert !alt.fitsAlternate(Lrc.parse("[00:01]a\n[04:20]b"));
+        Lrc timeline=Lrc.parse("[offset:300]\n[00:05]a\n[03:34]b");
+        assert alt.fitsAlternate(timeline);
+        long shift=timeline.align(1,182000,30000);
+        assert shift==1700&&timeline.index(182000+30000+shift)==1;
         assert !LyricMatch.synchronizedText("[00:00.00]Intro\n[00:00.00]Other");
         assert !LyricMatch.synchronizedText("[00:00.00]\n[00:05.30]\nPlain text");
         assert LyricMatch.synchronizedText("[00:00.00]Intro\n[00:12.40]Verse");

@@ -19,6 +19,8 @@ public class Main extends Activity {
     static final int PAPER=0xfff8f6ee,MUTED=0xffacb9c3,PEACH=0xffffb589,INK=0xff111a23,MINT=0xff94d7c6;
     static final boolean PHONE=Variant.PHONE;
     boolean resumed,lowRam,television;
+    private boolean stopped;
+    int playbackEpoch;
     Updates updates;
     SettingsPage settingsPage;
     TvNavigation tv;
@@ -91,9 +93,8 @@ public class Main extends Activity {
         hdmiSlot.surround=prefs.getInt("stereoSurround",Route.DEFAULT_MIX);
         route=Route.preferredRoute(this);shelf=new Shelf(this);lyrics=new Lyrics(this);online=new Online(this);
         audio=getSystemService(AudioManager.class);
-        focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTR).setOnAudioFocusChangeListener(change->{
-            if(change<0&&song!=null&&!song.paused)pause(true);
-        }).build();
+        focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTR)
+            .setOnAudioFocusChangeListener(this::focusChanged).build();
         if(!PHONE)getWindow().getDecorView().setSystemUiVisibility(5894);
         LinearLayout root=background=line(true);if(PHONE){
             root.setOnApplyWindowInsetsListener((v,insets)->{
@@ -262,6 +263,7 @@ public class Main extends Activity {
         else miniCover.setImageDrawable(new Thumbnails.Record("Luma"));
         MusicService.refresh(this);
     }
+    protected void onStart(){super.onStart();stopped=false;}
     protected void onResume(){
         super.onResume();resumed=true;updates.resume();
         timer.postDelayed(()->{if(resumed&&hasWindowFocus())updates.check(false);},2600);
@@ -454,10 +456,41 @@ public class Main extends Activity {
             play(songs,at);
         }
     }
+    private boolean requestPlayback(){
+        // An online lookup may complete after Home. Don't reacquire the TV output.
+        if((!PHONE&&stopped)||isFinishing()||isDestroyed())return false;
+        if(audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED)return true;
+        message("暂时无法获取音频焦点");return false;
+    }
+    void focusChanged(int change){
+        if(change>=0)return;
+        if(!PHONE)releaseTvOutput();
+        else if(song!=null&&!song.paused)pause(true);
+    }
+    private void releaseTvOutput(){
+        // Pausing alone keeps the decoder and its HDMI AudioTrack alive. Invalidate
+        // parked tracks too, so a finishing decoder cannot put its track back.
+        playbackEpoch++;
+        hdmiSlot.clear();
+        cancelWarm();
+        Engine current=song;
+        if(current!=null){
+            current.paused=true;
+            resumeMs=shelf.remember();
+            song=null;
+            current.cancel();
+            play.setText("播放");status.setText("已暂停  ·  "+time(resumeMs));
+            format.setText("");bar.setSecondaryProgress(0);
+            clock.setText(time(resumeMs)+" / "+(current.duration>0?time(current.duration):"--:--"));
+            syncPlayer();
+        }
+        getWindow().clearFlags(128);
+        audio.abandonAudioFocusRequest(focus);
+    }
     void play(ArrayList<Song> songs,int at){
         if(songs.isEmpty())return;
         if(Online.is(songs.get(at).id)&&!online.enabled(songs.get(at).id)){message("请先启用此音源");return;}
-        if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){message("暂时无法获取音频焦点");return;}
+        if(!requestPlayback())return;
         queue.clear();queue.addAll(songs);resumeMs=0;
         ArrayList<Song> copy=new ArrayList<>(queue);
         shelf.serial.execute(()->shelf.db.queue(copy));
@@ -474,20 +507,21 @@ public class Main extends Activity {
     void toggle(){
         if(song!=null)pause(!song.paused);
         else if(queue.size()>0){
-            if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){message("暂时无法获取音频焦点");return;}
+            if(!requestPlayback())return;
             begin(index,resumeMs,null);
         }
         else for(int i=0;i<entries.size();i++)if(Library.audio(entries.get(i))){choose(i);return;}
     }
     void pause(boolean p){
         if(song==null)return;
-        if(!p&&audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){message("暂时无法获取音频焦点");return;}
+        if(!p&&!requestPlayback())return;
+        if(p&&!PHONE)audio.abandonAudioFocusRequest(focus);
         song.paused=p;if(p)shelf.remember();play.setText(p?"播放":"暂停");status.setText(p?"已暂停":"正在播放");
         if(!PHONE)getWindow().setFlags(p?0:128,128);syncPlayer();
     }
     void cancelWarm(){if(warm!=null)warm.cancel();warm=null;}
     void start(int at){
-        if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){message("暂时无法获取音频焦点");return;}
+        if(!requestPlayback())return;
         begin(at,0,null);
     }
     void advance(Engine prior){
@@ -644,7 +678,11 @@ public class Main extends Activity {
         if(song!=null)song.trim();
         if(shelf!=null)shelf.thumbs.trim();
     }
-    protected void onStop(){super.onStop();hdmiSlot.clear();if(!PHONE&&song!=null)pause(true);}
+    protected void onStop(){
+        stopped=true;
+        if(!PHONE)releaseTvOutput();else hdmiSlot.clear();
+        super.onStop();
+    }
     protected void onDestroy(){
         karaoke.close();
         hdmiSlot.clear();

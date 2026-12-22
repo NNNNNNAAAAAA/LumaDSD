@@ -77,12 +77,14 @@
         for (const [k,v] of Object.entries(init.sources))
             if (/^(kw|kg|tx|wy|mg|local)$/.test(k) && v.actions?.includes('musicUrl'))
                 sources[k] = v.qualitys || []
-        if (input.op === 'init') return JSON.stringify({kind:'LX',sources})
+        const losslessFirst = init.defaultQuality === 'flac' &&
+            Object.values(sources).every(q => Array.isArray(q) && q.includes('flac'))
+        if (input.op === 'init') return JSON.stringify({kind:'LX',sources,losslessFirst:losslessFirst || undefined})
         const {source,musicInfo} = input.item
         const quality = sources[source]
         if (!Array.isArray(quality)) throw Error('Unsupported platform')
         if (input.quality && !quality.includes(input.quality)) return JSON.stringify({error:'quality'})
-        const type = input.quality || ['flac24bit','flac','320k','128k'].find(q => quality.includes(q)) || null
+        const type = input.quality || (losslessFirst && 'flac') || ['flac24bit','flac','320k','128k'].find(q => quality.includes(q)) || null
         serving = true
         const url = await handler({source, action:'musicUrl', info:{type,musicInfo:{...musicInfo,source}}})
         return JSON.stringify({url})

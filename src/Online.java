@@ -325,17 +325,23 @@ final class Online {
     private void importMenu(String id){
         new LumaDialog(m).setTitle(id==null?"导入自定义源":"更新并重新授权")
             .choices(new String[]{"选择文件","从链接导入","粘贴内容"},
-                new String[]{"打开 JS、JSON 或 M3U 文件","输入音源的 HTTPS 直链","粘贴完整脚本或歌单"},(dialog,i)->{
-            if(i==0){
-                replacing=id;
-                try{m.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),72);}
-                catch(ActivityNotFoundException e){m.message("设备缺少文件选择器，请用地址或粘贴导入");}
-            }else if(i==1)m.shelf.input("下载音源定义，更新时需重新导入","https://",url->
-                run("无法获取音源，请检查公网 HTTPS 直链与文件大小",()->{
-                    String host=WebAudio.url(url).host();
-                    String raw=WebAudio.request(new JSONObject().put("url",url),h->{if(!host.equals(h))throw new IOException();},SourceFormat.LIMIT);
-                    preview(id,raw);
-                }));
+                new String[]{"打开 JS、JSON 或 M3U 文件","HTTPS 直链或 OneDrive 共享链接","粘贴完整脚本或歌单"},(dialog,i)->{
+            if(i==0)chooseFile(id);
+            else if(i==1)m.shelf.input("从链接导入 · 最大 320 KiB","HTTPS 直链或 OneDrive 共享链接",url->{
+                m.message("正在获取音源…");
+                run("请检查 HTTPS 链接、文件格式和大小（最大 320 KiB）",()->{
+                    try{preview(id,SourceDownload.fetch(url,SourceFormat.LIMIT));}
+                    catch(SourceDownload.ShareProblem e){
+                        Uri original=Uri.parse(WebAudio.url(url).toString());
+                        post(()->new LumaDialog(m).setTitle("无法从 OneDrive 导入").setMessage(e.getMessage())
+                            .setNeutralButton("打开共享页",(d,n)->{
+                                try{m.startActivity(new Intent(Intent.ACTION_VIEW,original).addCategory(Intent.CATEGORY_BROWSABLE));}
+                                catch(ActivityNotFoundException missing){m.message("设备缺少浏览器，请在其他设备下载后导入");}
+                            })
+                            .setNegativeButton("取消",null).setPositiveButton("选择文件",(d,n)->chooseFile(id)).show());
+                    }
+                });
+            });
             else{
                 EditText text=new EditText(m);
                 text.setHint("粘贴完整 JS、JSON 或 M3U");
@@ -348,6 +354,11 @@ final class Online {
                     }).show();
             }
         }).setNegativeButton("返回",null).show();
+    }
+    private void chooseFile(String id){
+        replacing=id;
+        try{m.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),72);}
+        catch(ActivityNotFoundException e){m.message("设备缺少文件选择器，请用地址或粘贴导入");}
     }
     void importFile(Uri uri){
         String id=replacing;replacing=null;
@@ -373,7 +384,10 @@ final class Online {
         if(data.has("script")){
             JSONObject info=g.call(data,new JSONObject().put("op","init"));
             String kind=info.getString("kind");
-            if("LX".equals(kind)&&info.getJSONObject("sources").length()>0)data.put("sources",info.getJSONObject("sources"));
+            if("LX".equals(kind)&&info.getJSONObject("sources").length()>0){
+                data.put("sources",info.getJSONObject("sources"));
+                if(info.optBoolean("losslessFirst"))data.put("losslessFirst",true);
+            }
             else if("MusicFree".equals(kind))data.put("name",SourceFormat.label(info.optString("name",g.name))).put("caps",info);
             else throw new IOException();
             data.put("kind",kind);
@@ -399,7 +413,8 @@ final class Online {
             JSONObject data=read(id,"");
             JSONObject sources=data.optJSONObject("sources");
             ArrayList<String> values=new ArrayList<>(Collections.singletonList(""));
-            ArrayList<String> names=new ArrayList<>(Collections.singletonList("自动 · 优先已声明的最高音质"));
+            ArrayList<String> names=new ArrayList<>(Collections.singletonList(data.optBoolean("losslessFirst")?
+                "自动 · 普通无损优先":"自动 · 优先已声明的最高音质"));
             if(sources==null){
                 Collections.addAll(values,"super","high","standard","low");
                 Collections.addAll(names,"超高 · super","高 · high","标准 · standard","低 · low");
@@ -413,7 +428,8 @@ final class Online {
                         }
                     }
                     if(!platforms.isEmpty()){
-                        values.add(level);names.add(level+" · "+String.join("、",platforms));
+                        String label="flac".equals(level)?"普通无损": "flac24bit".equals(level)?"高解析 / 母带":level;
+                        values.add(level);names.add(label+" · "+String.join("、",platforms));
                     }
                 }
             }
@@ -700,6 +716,7 @@ final class Online {
     }
     private void play(ArrayList<Choice> list,int n){
         if(!list.get(n).blocked.isEmpty()){m.message(list.get(n).blocked+"，请选择其他版本");return;}
+        int epoch=m.playbackEpoch;
         run("无法载入在线队列",()->{
             ArrayList<Song> queue=new ArrayList<>();
             SQLiteDatabase db=store.getWritableDatabase();
@@ -713,7 +730,10 @@ final class Online {
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
             int at=queue.indexOf(list.get(n).song);
-            post(()->{m.shelf.dismissMenu();m.play(queue,at);});
+            post(()->{
+                if(epoch!=m.playbackEpoch)return;
+                m.shelf.dismissMenu();m.play(queue,at);
+            });
         });
     }
 }

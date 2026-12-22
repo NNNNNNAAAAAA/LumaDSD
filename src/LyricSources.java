@@ -53,14 +53,15 @@ final class LyricSources {
     static final class Hit {
         final String name,artist,text,source;
         final boolean timed,direct,words,preferredWords;
-        final int seconds,score;
+        final int seconds,score,gap;
         Hit(String name,String artist,int seconds,String text,int provider,LyricMatch match){
             this(name,artist,seconds,text,provider,match,false);
         }
         Hit(String name,String artist,int seconds,String text,int provider,LyricMatch match,boolean direct){
             this.name=name;this.artist=artist;this.seconds=seconds;this.text=text;
             this.direct=direct;
-            source=NAMES[provider];
+            gap=direct?0:match.alternateGap(name,artist,seconds);
+            source=NAMES[provider]+(gap>0?" · 时长差 "+gap+" 秒":"");
             Lrc parsed=Lrc.parse(text);
             timed=parsed.timed&&parsed.lines.size()>1;
             words=timed&&parsed.words;
@@ -76,8 +77,9 @@ final class LyricSources {
         int failed;
         void merge(List<Hit> items){
             items.sort(Comparator.comparing((Hit h)->!h.timed)
+                    .thenComparing(h->h.gap>0)
                     .thenComparing(h->!h.preferredWords)
-                    .thenComparingInt(h->-h.score).thenComparing(h->!h.words).thenComparing(h->h.source));
+                    .thenComparingInt(h->-h.score).thenComparing(h->!h.words).thenComparingInt(h->h.gap).thenComparing(h->h.source));
             Set<String> seen=new HashSet<>();
             for(Hit h:items)if(seen.add(LyricMatch.identity(h.name,h.artist,h.seconds,h.text)))hits.add(h);
         }
@@ -180,9 +182,9 @@ final class LyricSources {
         }
         boolean accept(String title,String artist,int sec,String text,boolean direct)throws Exception{
             if(text==null||text.trim().isEmpty()||text.length()>256*1024)return false;
-            if(manual==null&&!direct&&match.score(title,artist,sec,false)<0)return false;
             check();
             Hit h=new Hit(title,artist,sec,text,provider,match,direct);
+            if(manual==null&&h.score<0&&(h.gap==0||!match.fitsAlternate(Lrc.parse(text))))return false;
             if(!LyricMatch.usable(text,manual==null?match.duration:0))return false;
             found.add(h);
             return h.timed;
@@ -240,12 +242,15 @@ final class LyricSources {
             JSONArray rows=response.getJSONObject("result").optJSONArray("songs");
             if(rows==null)return;
             int attempts=0;
+            // Spend the limited lyric lookups on strict versions first.
+            for(int pass=0;pass<(manual==null?2:1);pass++)
             for(int i=0;i<rows.length()&&attempts<(manual==null?3:4);i++){
                 JSONObject o=rows.getJSONObject(i);
                 if(o.optLong("id")==skipId)continue;
                 String title=o.getString("name"),artist=credits(o.getJSONArray("artists"));
                 int seconds=(int)Math.round(o.optLong("duration")/1000.0);
-                if(manual==null&&match.score(title,artist,seconds,false)<0)continue;
+                if(manual==null&&(pass==0?match.score(title,artist,seconds,false)<0:
+                        match.alternateGap(title,artist,seconds)==0))continue;
                 attempts++;
                 String text=neteaseText(o.getLong("id"));
                 if(accept(title,artist,seconds,text)&&manual==null&&Lrc.parse(text).words&&

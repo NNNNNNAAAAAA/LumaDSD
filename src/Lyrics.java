@@ -280,7 +280,7 @@ final class Lyrics {
         if(!text.contentEquals(label.getText()))label.setText(text);
     }
     final LyricSources providers=new LyricSources();
-    private static final int MATCH_REVISION=3<<8;
+    private static final int MATCH_REVISION=4<<8;
     static int quality(String text){
         if(text.trim().isEmpty())return 0;
         Lrc parsed=Lrc.parse(text);
@@ -460,6 +460,24 @@ final class Lyrics {
             if(m.song!=null)load(m.song);
         });
     }
+    // Freeze the reference instant while the listener picks the line they just heard.
+    void align(Engine job,Song selected){
+        Lrc shown=lrc;
+        if(!shown.timed||shown.lines.isEmpty()||key.isEmpty()){m.message("需要带时间轴的歌词");return;}
+        long pos=job.position();
+        String[] choices=new String[shown.lines.size()];
+        for(int i=0;i<choices.length;i++){
+            Lrc.Line line=shown.lines.get(i);
+            choices[i]=String.format(Locale.ROOT,"%02d:%02d  %s",line.at/60000,line.at/1000%60,line.text);
+        }
+        m.shelf.select(String.format(Locale.ROOT,"选择 %02d:%02d 时唱到的那一句",pos/60000,pos/1000%60),choices,i->{
+            if(m.song!=job||job.item!=selected||shown!=lrc){m.message("曲目或歌词已切换");return;}
+            delta=shown.align(i,pos,origin);
+            prefs.edit().putLong(key,delta).apply();
+            hold=0;update(job.position());refreshLabel();
+            m.message("已校准本首歌词，可在歌词设置中重置偏移");
+        });
+    }
     void settings(){
         Engine job=m.song;
         if(job==null){m.settings(true);return;}
@@ -467,11 +485,12 @@ final class Lyrics {
         boolean enabled=prefs.getBoolean("online",false);
         m.shelf.select("本首歌词",new String[]{enabled?"自动匹配 · "+sourceSummary():"开启自动匹配歌词",
             "查找同步歌词","手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
-            "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置"},n->{
+            "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置","按当前播放位置校准歌词"},n->{
             if(n==0){chooseSources(!enabled,false);return;}
             int i=n-1;
             if(i==6){m.settings(true);return;}
             if(m.song!=job||job.item!=selected){m.message("曲目已切换，请重新打开");return;}
+            if(i==7){align(job,selected);return;}
             if(i==0){chooseSources(false,true);return;}
             if(i==1){
                 int sources=mask();

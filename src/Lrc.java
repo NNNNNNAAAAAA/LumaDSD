@@ -133,6 +133,9 @@ final class Lrc {
         long left=next.at-(ms+offset);
         return next.leadIn&&left>0&&left<=3000?3-(int)((left-1)/1000):0;
     }
+    long align(int line,long playback,long origin){
+        return lines.get(line).at-offset-origin-playback;
+    }
     int index(long ms){
         if(!timed)return -1;
         int lo=0,hi=lines.size();

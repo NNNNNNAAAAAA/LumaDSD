@@ -243,8 +243,124 @@ final class Online {
             }
         }
     }
+    private final SourceHealth health=new SourceHealth();
+    // Work on a snapshot. No library paths, credentials or file metadata go to the plugin.
+    private Library.Pick preferred(String id,String path,WebAudio.Session session)throws Exception{
+        if(!isLx(id)||!m.prefs.getBoolean("preferLibrary",true))return null;
+        session.check();
+        JSONObject meta=read(id,path).optJSONObject("musicInfo");
+        if(meta==null)return null;
+        long ms=meta.optLong("duration")*1000;
+        String title=meta.optString("name"),artist=meta.optString("singer"),album=meta.optString("albumName");
+        if(ms<=30000||ms>86400000||title.isEmpty()||artist.isEmpty()||album.isEmpty())return null;
+        JSONArray entries=new JSONArray(m.prefs.getString("catalog","[]"));
+        Map<String,Catalog.Entry> roots=new HashMap<>();
+        for(int i=0;i<entries.length();i++){
+            Catalog.Entry e=new Catalog.Entry(entries.getJSONObject(i));
+            if(!e.groupOnly())roots.put(e.id,e);
+        }
+        List<Song> rows=m.shelf.db.query("WHERE (m.scan>0 OR m.lib=?) AND m.title=? COLLATE NOCASE LIMIT 100",
+                Index.OFF,title.trim());
+        Song best=null;
+        int score=0;
+        for(Song s:rows){
+            if(!Recording.matches(s,title,artist,album,ms))continue;
+            Catalog.Entry e=roots.get(s.id);
+            boolean offline=Index.OFF.equals(s.id);
+            if(!offline&&(e==null||!s.path.startsWith(e.root)||!e.local()&&!e.address.contains("/")))continue;
+            int rank=(offline||e.local()?10:1)+(s.cue?0:1);
+            if(rank>score){best=s;score=rank;}
+        }
+        session.check();
+        if(best==null||!isLx(id))return null;
+        Library lib=Index.OFF.equals(best.id)?new Library("local","","",m.shelf.downloads):m.shelf.source(roots.get(best.id));
+        return new Library.Pick(lib,best,ms);
+    }
+    private final class Resolution {
+        final Grant grant;
+        final JSONObject data,item;
+        final String quality,original;
+        final LinkedHashSet<String> skip=new LinkedHashSet<>();
+        String used="",reason="";
+        boolean retried;
+        Resolution(Grant grant,JSONObject data,JSONObject item){
+            this.grant=grant;this.data=data;this.item=item;
+            quality=prefs.getString("quality."+grant.id,"");original=item.optString("source");
+            skip.addAll(health.paused(grant.revision,android.os.SystemClock.elapsedRealtime()));
+            if(skip.contains(original))reason="首选平台暂缓请求";
+        }
+        String resolve(String only)throws Exception{
+            grant.check();
+            JSONObject route=new JSONObject().put("only",only).put("skip",new JSONArray(skip));
+            JSONObject args=new JSONObject().put("op","resolve").put("item",item)
+                .put("quality",quality).put("route",route);
+            JSONObject reply=grant.call(data,args);
+            JSONArray events=reply.optJSONArray("events");
+            String selected="";
+            if(events!=null)for(int i=0;i<Math.min(4,events.length());i++){
+                JSONArray event=events.optJSONArray(i);
+                if(event==null)continue;
+                String platform=event.optString(0),state=event.optString(1);
+                if(!SourceHealth.PLATFORMS.contains(platform))continue;
+                if("ok".equals(state)){selected=platform;continue;}
+                if(!Arrays.asList("denied","limited","miss","offline").contains(state))continue;
+                skip.add(platform);
+                health.result(grant.revision,platform,state,android.os.SystemClock.elapsedRealtime());
+                if(reason.isEmpty())reason="limited".equals(state)?"首选接口限流":
+                    "offline".equals(state)?"首选接口请求失败":"denied".equals(state)?"首选接口拒绝访问":"首选平台无可用版本";
+            }
+            switch(reply.optString("error")){
+                case "quality":throw new WebAudio.Problem("此曲目没有所选音质，请改用自动音质");
+                case "headers":throw new WebAudio.Problem("该来源需要额外请求头，暂不支持");
+                case "unavailable":
+                    if(grant.problem!=null)throw new WebAudio.Problem(grant.problem);
+                    throw new WebAudio.Problem(reason.isEmpty()?"音源没有返回可播放地址":reason+"，未找到匹配的备用无损");
+            }
+            if(!only.isEmpty()&&!only.equals(selected))throw new IOException();
+            if(events!=null&&(selected.isEmpty()||skip.contains(selected)))throw new IOException();
+            if(events!=null&&!original.equals(selected)&&reason.isEmpty())reason="已匹配备用版本";
+            Object value=reply.get("url");
+            if(!(value instanceof String))throw new IOException();
+            used=selected;
+            return (String)value;
+        }
+        String renew()throws Exception{
+            if(retried||used.isEmpty())throw new IOException();
+            retried=true;
+            return resolve(used);
+        }
+        WebAudio open(WebAudio.Session network)throws Exception{
+            String url=resolve("");
+            for(int i=0;i<5;i++){
+                try{
+                    WebAudio web=new WebAudio(url,grant,network);
+                    if(!used.isEmpty()){
+                        health.result(grant.revision,used,"ok",android.os.SystemClock.elapsedRealtime());
+                        web.origin=SourceHealth.label(used);
+                        web.reason=reason;
+                        if(!retried)web.renewal=this::renew;
+                    }
+                    return web;
+                }catch(WebAudio.Expired expired){
+                    if(used.isEmpty())throw expired;
+                    String failed=used;
+                    if(!retried){
+                        try{
+                            String fresh=renew();
+                            if(!url.equals(fresh)){url=fresh;reason="播放前已刷新过期地址";continue;}
+                        }catch(Exception ignored){grant.check();}
+                    }
+                    skip.add(failed);reason="原音频地址已失效";
+                    if(skip.size()>=4)throw expired;
+                    url=resolve("");
+                }
+            }
+            throw new WebAudio.Problem("未找到可用的音频地址");
+        }
+    }
     Library library(String id){
         Library l=new Library("online","","",null);
+        l.preferred=(path,network)->preferred(id,path,network);
         l.online=(path,network)->{
             Grant g=new Grant(id,prefs.getString(id,""),network);g.check();
             JSONObject data=read(id,""),item=read(id,path);
@@ -252,21 +368,8 @@ final class Online {
                 MediaServer server=MediaServer.load(data);
                 return new WebAudio(MediaServer.client,server.audio(item.getString("id")),h->g.check(),network);
             }
-            String link;
-            if(data.has("script")){
-                JSONObject args=new JSONObject().put("op","resolve").put("item",item)
-                    .put("quality",prefs.getString("quality."+id,""));
-                JSONObject reply=g.call(data,args);
-                switch(reply.optString("error")){
-                    case "quality":throw new WebAudio.Problem("此曲目没有所选音质，请改用自动音质");
-                    case "headers":throw new WebAudio.Problem("该来源需要额外请求头，暂不支持");
-                    case "unavailable":throw new WebAudio.Problem("音源没有返回可播放地址");
-                }
-                Object result=reply.get("url");
-                if(!(result instanceof String))throw new IOException();
-                link=(String)result;
-            }else link=item.getString("url");
-            return new WebAudio(link,g,network);
+            if(data.has("script"))return new Resolution(g,data,item).open(network);
+            return new WebAudio(item.getString("url"),g,network);
         };
         return l;
     }

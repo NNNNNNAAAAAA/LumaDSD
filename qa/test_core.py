@@ -12,6 +12,26 @@ import java.nio.*;
 import java.nio.charset.*;
 class CoreTest {
     public static void main(String[] args) throws Exception {
+        SourceHealth health=new SourceHealth();
+        health.result("a","tx","offline",1);
+        assert health.paused("a",2).isEmpty();
+        health.result("a","tx","offline",5);
+        assert health.paused("a",6).equals(Collections.singletonList("tx"));
+        assert health.paused("b",6).isEmpty()&&health.paused("a",120005).isEmpty();
+        health.result("a","tx","limited",120100);
+        assert health.paused("a",720099).size()==1&&health.paused("a",720100).isEmpty();
+        health.result("a","tx","ok",721000);
+        for(int i=0;i<5;i++)health.result("a","tx","miss",721001+i);
+        assert health.paused("a",721006).isEmpty();
+        Song candidate=new Song("library","album.flac");candidate.title="一眼万年";candidate.artist="甲 / 乙";candidate.album="专辑";
+        assert Recording.matches(candidate,"一眼万年","乙&甲","专辑",200000);
+        assert !Recording.matches(candidate,"一眼万年","乙&甲","现场专辑",200000);
+        assert !Recording.matches(candidate,"一眼万年","乙","专辑",200000);
+        assert !Recording.matches(candidate,"一眼万年","乙&甲","专辑",0);
+        assert !Recording.matches(candidate,"一眼万年 (Live)","乙&甲","专辑",200000);
+        assert Recording.time(200000,202000)&&!Recording.time(200000,202001);
+        assert Recording.lossless("alac")&&!Recording.lossless("aac");
+        System.out.println("PASS: health isolation, cooldown, lossless version matching");
         String source="/**\n * @version 1.0.2\n */\nmodule.exports={version:'9.0.0'}";
         assert SourceFeed.version(source).equals("1.0.2");
         assert SourceFeed.version("module.exports={version:'1.4'}").equals("1.4");
@@ -234,5 +254,5 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(test, encoding='utf-8')
     dep = str(root / 'local/libs/*')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'TagText', 'Lrc', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Recording', 'SourceHealth', 'TagText', 'Lrc', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

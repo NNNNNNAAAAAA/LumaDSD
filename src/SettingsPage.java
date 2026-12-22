@@ -56,6 +56,8 @@ final class SettingsPage extends MenuPage {
 
         LinearLayout library=group(left,"音乐库");
         link(library,"启动时自动扫描",this::autoSummary,this::autoScan);
+        toggle(library,"在线选曲优先本机和 SMB 无损","preferLibrary",true,()->
+            m.prefs.edit().putBoolean("preferLibrary",!m.prefs.getBoolean("preferLibrary",true)).apply());
         toggle(library,"在线匹配专辑封面","covers",false,()->Covers.toggle(m));
         toggle(library,"音源免询问访问公网","publicSourceAccess",false,()->{
             boolean value=!m.online.allowAll();

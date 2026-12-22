@@ -89,6 +89,16 @@ final class Library {
         return new String(c.doFinal(Base64.decode(parts[1],2)),StandardCharsets.UTF_8);
     }
     ContentResolver resolver;
+    interface Preferred { Pick find(String path,WebAudio.Session session)throws Exception; }
+    static final class Pick {
+        final Library library;
+        final Song track;
+        final long expected;
+        Pick(Library library,Song track,long expected){
+            this.library=library;this.track=track;this.expected=expected;
+        }
+    }
+    Preferred preferred;
     WebAudio.Provider online;
     private final Map<String,String> ids=new ConcurrentHashMap<>();
     boolean tree(){return address.startsWith("content://");}

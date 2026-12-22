@@ -580,7 +580,7 @@ public class Main extends Activity {
         Engine job=song;Song s=job.item;
         title.setText(s.title);playingStatus();
         karaoke.refresh();
-        source.setText("音源   "+src);format.setText("输出   "+out);
+        source.setText((job.origin.isEmpty()?"音源":job.origin)+"   "+src);format.setText("输出   "+out);
         if(!continued)sleeve.cover(image);
         syncPlayer();
         shelf.serial.execute(()->shelf.db.add(Index.REC,s));

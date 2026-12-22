@@ -107,7 +107,7 @@ def build(abi):
         (tmp/'Engine.java').write_text(engine,encoding='utf-8')
         sources = [tmp/'Engine.java','qa/DeviceCheck.java','qa/DeviceStress.java']
         sources.extend('src/'+n+'.java' for n in
-            ('Song','TagText','Library','WebAudio','ReadAhead','SmbClient','SmbIssue','CueText','Dop','Route','Index','Initials','Han'))
+            ('Song','Recording','TagText','Library','WebAudio','ReadAhead','SmbClient','SmbIssue','CueText','Dop','Route','Index','Initials','Han'))
         fixtures.dsd(tmp/'Probe.dsf',None,24)
         assets = [(tmp/'Probe.dsf','assets/Probe.dsf')]
         for lib in ('libffmpeg.so','libluma.so'):

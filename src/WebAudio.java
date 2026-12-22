@@ -16,7 +16,7 @@ final class WebAudio implements ReadAhead.Source {
     }
     // Keep exception text, URLs, query strings and credentials out of diagnostics.
     static String failure(Exception e,boolean reading){
-        if(e instanceof Problem||e instanceof ReadAhead.Permanent)return e.getMessage();
+        if(e instanceof Expired||e instanceof Problem||e instanceof ReadAhead.Permanent)return e.getMessage();
         if(e instanceof SocketTimeoutException)return reading?"在线音频读取超时，请重试":"连接在线音源超时，请稍后重试";
         if(e instanceof UnknownHostException)return "域名无法解析或不在允许范围";
         if(e instanceof javax.net.ssl.SSLException)return "HTTPS 连接失败，请检查服务器证书";
@@ -124,6 +124,14 @@ final class WebAudio implements ReadAhead.Source {
             return new String(read(r.body().byteStream(),max),StandardCharsets.UTF_8);
         }
     }
+    interface Renewal { String resolve()throws Exception; }
+    static final class Expired extends IOException{
+        Expired(int status){super(WebAudio.status(status));}
+    }
+    Renewal renewal;
+    String origin="",reason="";
+    private boolean triedRenewal;
+    volatile boolean renewed;
     private final Access access;
     private final OkHttpClient http;
     private final Request fixed;
@@ -179,6 +187,24 @@ final class WebAudio implements ReadAhead.Source {
         connect(0,true);
     }
     private void connect(long at,boolean first)throws IOException{
+        try{openRange(at,first);}
+        catch(Expired expired){
+            if(first)throw expired;
+            // Do not splice a second encode, a different recording or an unverified range.
+            if(renewal==null||triedRenewal||etag==null||size<=0||!rangeSupported)
+                throw new ReadAhead.Permanent(expired.getMessage(),false);
+            triedRenewal=true;
+            try{
+                network.check();
+                String address=renewal.resolve();
+                network.check();
+                target=url(address);
+                openRange(at,false);renewed=true;
+            }catch(ReadAhead.Permanent e){throw e;}
+            catch(Exception e){throw new ReadAhead.Permanent("地址已失效，未能验证同一音轨，请重试",false);}
+        }
+    }
+    private void openRange(long at,boolean first)throws IOException{
         close();
         boolean probe=first;
         for(int hops=0;hops<=3;hops++){
@@ -202,6 +228,7 @@ final class WebAudio implements ReadAhead.Source {
                 }
                 if(probe&&range&&r.code()==416){probe=false;hops--;continue;}
                 if(r.code()==412)throw new ReadAhead.Permanent("在线音频已更改，请重新播放");
+                if(fixed==null&&(r.code()==404||r.code()==410))throw new Expired(r.code());
                 if(!r.isSuccessful()){
                     if(r.code()>=400&&r.code()<500)throw new ReadAhead.Permanent(status(r.code()),r.code()==416);
                     throw new Problem(status(r.code()));
@@ -210,7 +237,7 @@ final class WebAudio implements ReadAhead.Source {
                 long length=r.body().contentLength();
                 String value=r.header("ETag");
                 if(first&&value!=null&&value.startsWith("\""))etag=value;
-                if(etag!=null&&value!=null&&!etag.equals(value))
+                if(etag!=null&&(triedRenewal||value!=null)&&!etag.equals(value))
                     throw new ReadAhead.Permanent("在线音频已更改，请重新播放");
                 if(at==0&&r.code()==200){
                     if(!first&&length!=size)throw new ReadAhead.Permanent("在线音频长度已更改，请重新播放");

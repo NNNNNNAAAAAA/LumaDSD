@@ -13,6 +13,10 @@ adb -s emulator-5554 shell am instrument -w -r -e focus 1 net.lumadsd.keys/net.l
 
 播放中回桌面和暂停后回桌面都应释放 AudioTrack、取消下一曲预读、保留队列与断点。回到前台或重新取得焦点时应保持暂停，手动播放后才恢复。测试另行模拟焦点丢失。真机复测时，在后台用 `adb shell dumpsys audio` 确认当前焦点栈中无 Luma，再用其他应用验证实际出声。历史日志中的焦点申请记录不表示仍持有焦点。
 
+## 在线选曲优先曲库
+
+沿用上方独立测试包和静音模拟器。运行 `adb -s emulator-5554 shell am instrument -w -r -e routes 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys`，应看到 Routes OK 和 PASS。使用合成的静音 WAV 验证 CUE 时间、原队列标识、拖动、禁用曲库优先、拒绝现场版和时长不符时回退。运行 `python qa/test_core.py` 和 `python qa/test_online.py` 检查平台冷却、录音筛选和地址失效续播。
+
 ## 音源订阅
 
 在上述模拟器安装独立测试包后运行以下命令。测试会重置测试包的音源数据，使用模拟下载响应和示例脚本，无需真实共享链接。

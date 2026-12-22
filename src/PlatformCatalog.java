@@ -99,6 +99,7 @@ final class PlatformCatalog {
             case "kw":
                 title=find?s.optString("SONGNAME",s.optString("NAME")):s.getString("name");
                 mid=find?s.getString("MUSICRID").replaceFirst("^MUSIC_",""):s.get("id");
+                if(s.optInt(find?"DURATION":"duration")>0)info.put("duration",s.optInt(find?"DURATION":"duration"));
                 artist=s.optString(find?"ARTIST":"artist");album=s.optString(find?"ALBUM":"album");break;
             case "tx":
                 if(!find)s=s.getJSONObject("data");
@@ -111,6 +112,7 @@ final class PlatformCatalog {
                 title=s.getString("songname");artist=s.optString("singername");
                 String filename=s.optString("filename");
                 if(artist.isEmpty()&&filename.contains(" - "))artist=filename.substring(0,filename.indexOf(" - "));
+                if(s.optInt("duration")>0)info.put("duration",s.optInt("duration"));
                 info.put("hash",hash);album=s.optString("album_name");break;
             default:throw new IOException();
         }

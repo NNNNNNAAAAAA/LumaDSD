@@ -16,7 +16,7 @@ import okhttp3.*;
 final class OnlineCheck {
     static final int M=1024*1024;
     static final byte[] song=new byte[3*M+54321];
-    static int calls=0;
+    static int calls=0, expired, renewals;
     static boolean truncate,wrongOffset,redirect,changed;
     static final String SHARE="https://1drv.ms/u/c/example/file";
     static int downloads;
@@ -89,6 +89,8 @@ final class OnlineCheck {
         int end=segment?Math.min(song.length-1,start+M-1):song.length-1;
         assert parts[1].equals(segment?String.valueOf(end):"");
         Response.Builder b=new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("OK");
+        if(expired!=0&&start>0&&req.url().encodedPath().equals("/expired.flac"))
+            return b.code(expired).body(ResponseBody.create(null,"")).build();
         if(redirect&&segment)return b.code(302).header("Location","https://example.org/song.m4a")
             .body(ResponseBody.create(null,new byte[0])).build();
         if(!segment){
@@ -130,6 +132,24 @@ final class OnlineCheck {
             catch(ReadAhead.Permanent expected){}
             changed=false;
         }
+        for(int status:new int[]{410,404,401,403,429}){
+            renewals=expired=0;changed=false;
+            try(WebAudio stream=new WebAudio("https://example.org/expired.flac",host->{})){
+                byte[] buf=new byte[5000];
+                assert stream.read(buf,0,5000)==5000;
+                stream.renewal=()->{renewals++;return "https://example.org/fresh.flac";};
+                expired=status;changed=status==410;
+                stream.reopen();
+                try{
+                    int got=stream.read(buf,5000,5000);
+                    assert status==404&&got==5000&&Arrays.equals(buf,Arrays.copyOfRange(song,5000,10000));
+                }catch(ReadAhead.Permanent e){assert status!=404;}
+                assert renewals==((status==410||status==404)?1:0);
+                assert stream.renewed==(status==404);
+            }
+        }
+        changed=false;expired=0;
+        System.out.println("PASS: expired link, verified byte continuation, changed recording and refusals");
         for(int i=0;i<2;i++){
             truncate=i==0;wrongOffset=i==1;
             try(WebAudio stream=open()){throw new AssertionError("accepted corrupt range");}

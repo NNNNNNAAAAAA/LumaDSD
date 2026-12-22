@@ -86,7 +86,20 @@
         if (input.quality && !quality.includes(input.quality)) return JSON.stringify({error:'quality'})
         const type = input.quality || (losslessFirst && 'flac') || ['flac24bit','flac','320k','128k'].find(q => quality.includes(q)) || null
         serving = true
-        const url = await handler({source, action:'musicUrl', info:{type,musicInfo:{...musicInfo,source}}})
+        const info={type,musicInfo:{...musicInfo,source}}
+        if (init.lumaRoutes===true && input.route) {
+            const events=[]
+            info.lumaRoute={skip:input.route.skip || [],only:input.route.only || '',
+                report:(p,state)=>{
+                    if(events.length<4 && /^(tx|wy|kw|kg)$/.test(p) &&
+                        /^(ok|limited|offline|denied|miss)$/.test(state)) events.push([p,state])
+                }}
+            try {
+                const url=await handler({source,action:'musicUrl',info})
+                return JSON.stringify({url,events})
+            } catch (_) { return JSON.stringify({error:'unavailable',events}) }
+        }
+        const url = await handler({source, action:'musicUrl', info})
         return JSON.stringify({url})
     }
     const search = typeof plugin?.search === 'function'

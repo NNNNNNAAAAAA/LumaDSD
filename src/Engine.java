@@ -113,7 +113,7 @@ final class Engine implements Runnable {
         }catch(Exception|LinkageError ignored){return false;}
     }
     void tag(int key,byte[] raw){
-        if(backing!=null)return;
+        if(backing!=null||pick!=null)return;
         String value=new String(raw,java.nio.charset.StandardCharsets.UTF_8).trim();
         if(value.isEmpty())return;
         if(key==4){embedded=value;return;}
@@ -121,7 +121,7 @@ final class Engine implements Runnable {
         else if(!item.cue&&key>=0&&key<=2)item.setTag(key,value);
     }
     void seek(long value){
-        if(duration>0)request.set(item.from+Math.max(0,Math.min(duration-1,value)));
+        if(duration>0)request.set(media().from+Math.max(0,Math.min(duration-1,value)));
     }
     long jump(){
         if(cancelled)return -2;
@@ -132,7 +132,7 @@ final class Engine implements Runnable {
         endStall();
         seeking=true;
         if(written!=0||base==0)hold();
-        return item.seekTicks(ms);
+        return media().seekTicks(ms);
     }
     long head(){
         // AudioTrack.stop() resets the public playback head while queued frames
@@ -151,7 +151,7 @@ final class Engine implements Runnable {
     void moved(long ticks){
         if(ticks<0){
             seeking=false;
-            if(item.from>0){error="无法定位此 CUE 分轨";boundary=true;}
+            if(media().from>0){error="无法定位此 CUE 分轨";boundary=true;}
             else ui.post(this,()->ui.message("此曲目暂不支持定位"));
             return;
         }
@@ -168,7 +168,7 @@ final class Engine implements Runnable {
             prepareOutput();
             prime=ahead!=null;
         }
-        offset=(ticks+1)/3-item.from;
+        offset=(ticks+1)/3-media().from;
         ui.post(this,ui::syncPlayer);
     }
     int read(byte[] b,long at,int n){
@@ -186,7 +186,7 @@ final class Engine implements Runnable {
                 count=a.read(b,at,n,wait);
                 if(count==ReadAhead.PENDING){
                     hold();prepareOutput();beginStall();buffering=prime=true;
-                    if(library.online!=null)a.stalled(stalls);
+                    if(inputLibrary().online!=null)a.stalled(stalls);
                     ui.post(this,ui::syncPlayer);
                     count=a.read(b,at,n);
                 }
@@ -201,7 +201,7 @@ final class Engine implements Runnable {
         }catch(ReadAhead.Permanent e){
             restart=e.reset;error=e.getMessage();return -1;
         }catch(Exception e){
-            error=library.online!=null?WebAudio.failure(e,true):library.local()?"本地读取失败，请检查文件或目录授权":
+            error=inputLibrary().online!=null?WebAudio.failure(e,true):inputLibrary().local()?"本地读取失败，请检查文件或目录授权":
                 SmbIssue.of(e).message(false,ahead!=null&&ahead.retryCount()>0);
             return -1;
         }
@@ -221,18 +221,28 @@ final class Engine implements Runnable {
         }
     }
     int output(String codec,int ch,int hz,int bits,long ms,byte[] image){
+        if(pick!=null){
+            Song copy=pick.track;
+            long end=copy.to>0?copy.to:ms;
+            if(error!=null||shortFile||ms<=0||end>ms+100||!Recording.time(pick.expected,end-copy.from)||
+                    !Recording.lossless(codec)||mask(ch)==0||route==4&&!codec.startsWith("dsd"))return 0;
+            accepted=true;
+            origin=pick.library.local()?"本机":"SMB";
+            sourceNote="曲库同名、同歌手、同专辑且时长相符，优先使用无损文件";
+            if(copy.from>0)request.set(copy.from+startPosition);
+        }
         if(!waitTurn())return 0;
         stereoSource=ch==2;
         if(backing!=null&&(!stereoSource||route>=3||!"flac".equals(codec)||hz!=44100)){
             error="AI 伴奏格式不匹配，请重新生成";return 0;
         }
         fileMs=ms;
-        duration=Math.max(0,(item.to>0?item.to:ms)-item.from);
-        if(ms>0&&item.from>=ms){error="分轨时间超出文件";return 0;}
-        if(duration>0&&request.get()>=duration+item.from)request.set(item.from);
+        duration=Math.max(0,(media().to>0?media().to:ms)-media().from);
+        if(ms>0&&media().from>=ms){error="分轨时间超出文件";return 0;}
+        if(duration>0&&request.get()>=duration+media().from)request.set(media().from);
         boolean dsd=codec.startsWith("dsd")||codec.equals("dst");
         if(src.size<0)duration=0;
-        if(!library.local()&&src.size>0){
+        if(!inputLibrary().local()&&src.size>0){
             // Use full-file duration for CUE sheets. Probing and local files never start a producer.
             prime=previous==null;
             Runtime heap=Runtime.getRuntime();
@@ -240,7 +250,7 @@ final class Engine implements Runnable {
             ahead=new ReadAhead(src,src.size,ms,dsd,Route.prefetch(ui),
                     budget,request.get()>=0?-1:nextByte);
             highRate=ahead.bytesPerSecond>=ReadAhead.MIB||
-                (library.online!=null&&(hz>=96000||ahead.bytesPerSecond>=384*1024));
+                (inputLibrary().online!=null&&(hz>=96000||ahead.bytesPerSecond>=384*1024));
             if(cancelled){ahead.close();return 0;}
         }
         String format=dsd?("DSD"+Math.round(hz*8/44100.0)+(codec.equals("dst")?" · DST":"")):
@@ -367,7 +377,7 @@ final class Engine implements Runnable {
     long checkpoint(){
         if(restart)return 0;
         long pending=request.get();
-        if(paused&&pending>=item.from)return pending-item.from;
+        if(paused&&pending>=media().from)return pending-media().from;
         return written==0&&offset==0?startPosition:position();
     }
     long bufferedMs(){
@@ -401,11 +411,14 @@ final class Engine implements Runnable {
                 }
             }
         }catch(RuntimeException ignored){}
-        String stats=a==null?"":"\n"+(library.online!=null?a.onlineStats():a.stats())+stalls();
+        String stats=a==null?"":"\n"+(inputLibrary().online!=null?a.onlineStats():a.stats())+stalls();
         try{if(t!=null)stats+="\n本曲输出欠载    "+Math.max(0,t.getUnderrunCount()-initialUnderruns)+" 次";}catch(RuntimeException ignored){}
         int mix=surroundControls();
         String lanes=mix==0?mapping:"立体声 → 环绕增强 · LFE 静音\n"+Route.levels(mix);
-        return "音源    "+input+(backing!=null?" · NAS AI 伴奏":vocalCut?" · 本机减弱人声":"")+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
+        String actual=origin.isEmpty()?"":origin+" · ";
+        Library.Input current=src;
+        if(current!=null&&current.web!=null&&current.web.renewed)stats+="\n地址已刷新 · 续播文件校验通过";
+        return "音源    "+actual+input+(sourceNote.isEmpty()?"":"\n选源    "+sourceNote)+(backing!=null?" · NAS AI 伴奏":vocalCut?" · 本机减弱人声":"")+"\n解码    "+(dop==null?"FFmpeg → PCM":"DSD 原始数据 → DoP")+
             "\n应用输出    "+output+"\n设备    "+routeName+"\n"+transition+
             (lanes.isEmpty()?"":"\n"+lanes)+levels()+stats+
             (mixer?"\nUSB 混音器偏好已应用":"")+(route>=3?"\n位完美通路检查已开启":"");
@@ -466,7 +479,7 @@ final class Engine implements Runnable {
             if(boundary)return 0;
             if(prime&&ahead!=null&&request.get()<0){
                 prime=false;
-                if(library.online!=null)ahead.primeOnline(stalledSince==0?0:stalls,highRate,()->request.get()>=0||cancelled);
+                if(inputLibrary().online!=null)ahead.primeOnline(stalledSince==0?0:stalls,highRate,()->request.get()>=0||cancelled);
                 else ahead.prime(highRate?2500:1200,()->request.get()>=0);
                 endStall();
             }
@@ -474,11 +487,11 @@ final class Engine implements Runnable {
                 if(request.get()>=0)return 1;
                 if(route>=3&&!secureRoute()){error="USB 通路已改变，已停止";return 0;}
                 int limit=data.limit();
-                if(item.to>0){
-                    long left=item.frameLimit(offset,rate)*stride-written;
+                if(media().to>0){
+                    long left=media().frameLimit(offset,rate)*stride-written;
                     if(left<=0){
                         // Preserve the tail of this PCM/DoP buffer at adjacent CUE boundaries.
-                        if(crossBoundary()||paused||request.get()>=0)continue;
+                        if((pick==null&&crossBoundary())||paused||request.get()>=0)continue;
                         boundary=true;return 0;
                     }
                     if(left<data.remaining())data.limit(data.position()+(int)left);
@@ -554,14 +567,63 @@ final class Engine implements Runnable {
     void handoff(Engine next){
         transferred=true;next.begin(this,0);
     }
+    // The logical item stays in the online queue. Only the decoder uses physical CUE offsets.
+    private volatile Library.Pick pick;
+    private volatile boolean accepted;
+    private Song media(){Library.Pick p=pick;return p==null?item:p.track;}
+    private Library inputLibrary(){Library.Pick p=pick;return p==null?library:p.library;}
+    String origin="",sourceNote="";
+    private static final ExecutorService copies=new ThreadPoolExecutor(0,2,20,TimeUnit.SECONDS,new SynchronousQueue<>());
+    private Library.Input openCopy(Library.Pick copy)throws Exception{
+        if(copy.library.local())return copy.library.new Input(copy.track.path,true,network);
+        // A sleeping NAS must not tie up the player or accumulate queued SMB requests.
+        CompletableFuture<Library.Input> result=new CompletableFuture<>();
+        copies.execute(()->{
+            try{
+                Library.Input file=copy.library.new Input(copy.track.path,true,network);
+                if(!result.complete(file))file.close();
+            }catch(Exception e){result.completeExceptionally(e);}
+        });
+        try{return result.get(3000,TimeUnit.MILLISECONDS);}
+        catch(Exception e){
+            if(!result.cancel(false)&&!result.isCompletedExceptionally())result.join().close();
+            throw e;
+        }
+    }
+    private String playStream()throws Exception{
+        if(backing==null&&library.preferred!=null){
+            try{
+                pick=library.preferred.find(path,network);
+                if(pick!=null&&!cancelled){
+                    src=openCopy(pick);
+                    String result=stream(src.size,false);
+                    if(accepted||cancelled)return result;
+                    sourceNote="曲库文件格式或时长不符，改用在线版本";
+                }
+            }catch(Exception e){
+                if(accepted||cancelled)throw e;
+                sourceNote="曲库文件无法读取，改用在线版本";
+            }
+            if(pick!=null){
+                if(src!=null)try{src.close();}catch(IOException ignored){}
+                src=null;pick=null;nextByte=0;error=null;restart=shortFile=false;
+            }
+        }
+        network.check();
+        Library playback=backing==null?library:backing;
+        src=playback.new Input(path,true,network);
+        if(src.web!=null){
+            origin=src.web.origin;
+            if(!src.web.reason.isEmpty())sourceNote+= (sourceNote.isEmpty()?"":" · ")+src.web.reason;
+        }
+        if(src.size<0){request.set(-1);startPosition=0;}
+        return stream(src.size,false);
+    }
     public void run(){
         if(cancelled){releasePrior(false);return;}
         String diagnostics="";
         try{
-            Library playback=backing==null?library:backing;
-            src=playback.new Input(path,true,network);
-            if(src.size<0){request.set(-1);startPosition=0;}
-            String result=stream(src.size,false);
+            String result=playStream();
             if(error==null&&!boundary){
                 if(shortFile)error="文件可能已截断，请核对原文件";
                 else if(result!=null)error="解码失败，请检查文件完整性与格式";
@@ -569,12 +631,12 @@ final class Engine implements Runnable {
             if(error==null&&written==0)error="没有可解码的音频";
         }catch(LinkageError e){error="无法加载解码器，请核对安装包";}
         catch(Exception e){
-            error=library.online!=null?WebAudio.failure(e,false):library.local()?"无法打开音轨，请检查文件与目录授权":SmbIssue.of(e).message(true,false);
+            error=inputLibrary().online!=null?WebAudio.failure(e,false):inputLibrary().local()?"无法打开音轨，请检查文件与目录授权":SmbIssue.of(e).message(true,false);
         }
         finally{
             // The producer closes the handle after any in-flight read. Never block the UI on SMB.
             if(ahead!=null){
-                if(error!=null&&!cancelled)diagnostics="\n"+(library.online!=null?
+                if(error!=null&&!cancelled)diagnostics="\n"+(inputLibrary().online!=null?
                         ahead.onlineStats():ahead.stats())+stalls();
                 ahead.close();
             }
@@ -582,7 +644,7 @@ final class Engine implements Runnable {
         }
         if(!waitTurn()){releasePrior(false);release();return;}
         long retryAt=error==null?0:checkpoint();
-        String report=error==null?null:(library.online!=null?"在线":library.local()?"本地":"SMB")+"  ·  "+error+
+        String report=error==null?null:(inputLibrary().online!=null?"在线":inputLibrary().local()?"本地":"SMB")+"  ·  "+error+
                 "\n断点    "+ui.time(retryAt)+diagnostics;
         try{
             if(error==null){

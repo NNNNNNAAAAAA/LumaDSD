@@ -22,10 +22,10 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean mixTest,focusTest,feedTest;
+    private boolean mixTest,focusTest,feedTest,routeTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        if(b!=null){feedTest="1".equals(b.getString("feed"));retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
+        if(b!=null){routeTest="1".equals(b.getString("routes"));feedTest="1".equals(b.getString("feed"));retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
         start();
     }
     void log(String s){Bundle b=new Bundle();b.putString("stream",s+"\n");sendStatus(0,b);}
@@ -816,6 +816,61 @@ public class TvKeys extends Instrumentation {
         ui(()->{m.focusChanged(android.media.AudioManager.AUDIOFOCUS_GAIN);check(m.song==null,"no focus autoplay");});
         log("Manual resume and focus loss OK");
     }
+    void routes()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
+        SharedPreferences p=host.getSharedPreferences("library",0);
+        p.edit().clear().putBoolean("online",false).putBoolean("autoCheck",false).commit();
+        new Catalog(p).save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        host.deleteDatabase("tracks.db");host.deleteDatabase("sources.db");
+        String id="web-routing";
+        SharedPreferences online=host.getSharedPreferences("sources",0);
+        online.edit().clear().putString(id,"QA").putString("kind."+id,"LX").commit();
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");
+        String filename="album.wav";
+        java.nio.ByteBuffer wav=java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int size=60*44100*4;
+        wav.putInt(0x46464952).putInt(size+36).putInt(0x45564157).putInt(0x20746d66).putInt(16)
+            .putShort((short)1).putShort((short)2).putInt(44100).putInt(44100*4)
+            .putShort((short)4).putShort((short)16).putInt(0x61746164).putInt(size);
+        try(RandomAccessFile f=new RandomAccessFile(new File(m.local,filename),"rw")){
+            f.setLength(0);f.write(wav.array());f.setLength(size+44);
+        }
+        Song s=new Song("qa",filename);s.title="Test";s.album="Album";s.artist="Singer";
+        s.cue=true;s.from=10000;s.to=51000;
+        m.shelf.db.put(s,1);
+        JSONObject row=SourceFormat.lx("tx",new JSONObject().put("songmid","11111111111111").put("duration",41)
+            .put("name",s.title).put("singer",s.artist).put("albumName",s.album));
+        Song web=new Song(id,SourceFormat.path(row));web.title=s.title;web.artist=s.artist;web.album=s.album;
+        try(android.database.sqlite.SQLiteDatabase db=host.openOrCreateDatabase("sources.db",0,null)){
+            db.execSQL("CREATE TABLE payload(source TEXT, path TEXT, data TEXT, PRIMARY KEY(source,path))");
+            db.execSQL("INSERT INTO payload VALUES(?,?,?)",new Object[]{id,web.path,row.toString()});
+            db.setVersion(1);
+        }
+        Library origin=m.online.library(id);
+        WebAudio.Session net=new WebAudio.Session();
+        p.edit().putBoolean("preferLibrary",false).commit();
+        check(origin.preferred.find(web.path,net)==null,"opt out");
+        p.edit().putBoolean("preferLibrary",true).commit();
+        check(origin.preferred.find(web.path,net)!=null,"indexed match");
+        ui(()->m.play(new java.util.ArrayList<>(java.util.Collections.singletonList(web)),0));
+        until(()->m.song!=null&&m.song.position()>300,"play indexed CUE");
+        Engine job=m.song;
+        check("本机".equals(job.origin)&&job.duration==41000&&job.item==web&&job.position()<9000,"CUE offset/queue");
+        ui(()->job.seek(24000));
+        until(()->job.position()>=24000&&job.position()<29000,"relative seek");
+        ui(()->m.clearQueue());
+        s.title="Test (Live)";m.shelf.db.put(s,2);
+        check(origin.preferred.find(web.path,net)==null,"live version");
+        s.title="Test";s.to=0;m.shelf.db.put(s,3);
+        java.util.concurrent.atomic.AtomicBoolean attempted=new java.util.concurrent.atomic.AtomicBoolean();
+        origin.online=(path,session)->{attempted.set(true);throw new IOException();};
+        Engine wrong=new Engine(m,origin,web);
+        wrong.begin(null,0);wrong.run();
+        check(attempted.get()&&wrong.track==null,"duration mismatch falls back");
+        log("Routes OK: indexed CUE, original queue, seek, opt out, live rejection, fallback");
+    }
     void subscriptions()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
@@ -885,6 +940,7 @@ public class TvKeys extends Instrumentation {
 
     @Override public void onStart(){
         try{
+            if(routeTest){routes();log("PASS");return;}
             if(feedTest){subscriptions();log("PASS");return;}
             if(focusTest){audioFocus();log("PASS");return;}
             if(mixTest){mixPanel();log("PASS");return;}

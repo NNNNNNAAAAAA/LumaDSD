@@ -22,10 +22,10 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean mixTest,focusTest;
+    private boolean mixTest,focusTest,feedTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        if(b!=null){retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
+        if(b!=null){feedTest="1".equals(b.getString("feed"));retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
         start();
     }
     void log(String s){Bundle b=new Bundle();b.putString("stream",s+"\n");sendStatus(0,b);}
@@ -816,8 +816,76 @@ public class TvKeys extends Instrumentation {
         ui(()->{m.focusChanged(android.media.AudioManager.AUDIOFOCUS_GAIN);check(m.song==null,"no focus autoplay");});
         log("Manual resume and focus loss OK");
     }
+    void subscriptions()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
+        SharedPreferences sources=host.getSharedPreferences("sources",0);
+        sources.edit().clear().commit();
+        host.getSharedPreferences("library",0).edit().clear().putBoolean("autoCheck",false).commit();
+        host.deleteDatabase("sources.db");
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");
+        String address="https://example.org/source.js?demo=1";
+        String original="// @name Demo\n// @version 1.0.0\nmodule.exports={platform:'Demo',search:async()=>({data:[],isEnd:true})}";
+        String revised=original.replace("1.0.0","1.1.0");
+        java.util.concurrent.atomic.AtomicReference<String> body=new java.util.concurrent.atomic.AtomicReference<>(original);
+        java.util.concurrent.atomic.AtomicInteger reads=new java.util.concurrent.atomic.AtomicInteger();
+        ui(()->{
+            m.online.close();
+            m.online=new Online(m,url->{check(address.equals(url),"address");reads.incrementAndGet();return body.get();});
+            m.online.importLink(null,address);
+        });
+        tap("导入并订阅");
+        until(()->sources.getAll().containsValue("Demo"),"first source");
+        String id=sources.getAll().keySet().stream().filter(Online::is).findFirst().get();
+        String cipher=sources.getString("feed."+id,"");
+        check(!cipher.contains("example.org")&&Library.crypt(cipher,false).equals(address),"encrypted address");
+        check(!sources.getAll().toString().contains(address),"no plaintext");
+        String rev=sources.getString("rev."+id,"");
+        ui(()->m.online.importLink(id,address));tap("导入并订阅");
+        until(()->!cipher.equals(sources.getString("feed."+id,"")),"same script binding");
+        check(rev.equals(sources.getString("rev."+id,"")),"rebound without reinstall");
+        // Dismiss management and any first-run source picker in the empty test profile.
+        waitForIdleSync();Thread.sleep(500);
+        for(int i=0;i<4;i++){
+            boolean[] focused={false};
+            ui(()->focused[0]=m.hasWindowFocus());
+            if(focused[0])break;
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);waitForIdleSync();Thread.sleep(450);
+        }
+        until(()->m.hasWindowFocus(),"app foreground");
+        body.set(revised);
+        sources.edit().putString(id,"Alias").putString("quality."+id,"high").remove("checked."+id).commit();
+        ui(()->m.online.foreground(true));
+        until(()->sources.getBoolean("pending."+id,false),"auto detects update");
+        tap("稍后");
+        check(rev.equals(sources.getString("rev."+id,"")),"defer preserved source");
+        ui(()->m.online.checkFeed(id,true));tap("确认更新");
+        until(()->!rev.equals(sources.getString("rev."+id,"")),"updated");
+        check("1.1.0".equals(sources.getString("version."+id,""))&&!sources.getBoolean("pending."+id,false),"version");
+        check("Alias".equals(sources.getString(id,""))&&"high".equals(sources.getString("quality."+id,"")),"alias and quality");
+        String updated=sources.getString("rev."+id,"");
+        body.set(original);sources.edit().remove("checked."+id).commit();
+        ui(()->m.online.checkFeed(id,true));
+        until(()->sources.contains("checked."+id),"rollback checked");
+        check(!sources.getBoolean("pending."+id,false),"rollback ignored");
+        body.set(revised+"\nthrow Error('invalid')");ui(()->m.online.checkFeed(id,true));
+        tap("确认更新");Thread.sleep(1200);
+        check(updated.equals(sources.getString("rev."+id,"")),"failed script retains last copy");
+        sources.edit().putBoolean("off."+id,true).commit();
+        int n=reads.get();ui(()->m.online.checkFeed(id,true));Thread.sleep(200);
+        check(n==reads.get(),"disabled source ignored");
+        sources.edit().remove("off."+id).commit();
+        ui(()->m.online.feedMenu(id));tap("取消订阅并保留音源");
+        until(()->!sources.contains("feed."+id),"unsubscribe");
+        ui(()->m.online.checkFeed(id,true));Thread.sleep(200);
+        check(reads.get()==n&&sources.contains(id)&&!sources.contains("digest."+id),"unsubscribed");
+        log("Subscriptions OK: consent, encrypted link, bind, automatic check, defer, update, rollback, failure, disable, unsubscribe");
+    }
+
     @Override public void onStart(){
         try{
+            if(feedTest){subscriptions();log("PASS");return;}
             if(focusTest){audioFocus();log("PASS");return;}
             if(mixTest){mixPanel();log("PASS");return;}
             if(Main.PHONE){touch();log("PASS");return;}

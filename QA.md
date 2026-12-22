@@ -13,6 +13,16 @@ adb -s emulator-5554 shell am instrument -w -r -e focus 1 net.lumadsd.keys/net.l
 
 播放中回桌面和暂停后回桌面都应释放 AudioTrack、取消下一曲预读、保留队列与断点。回到前台或重新取得焦点时应保持暂停，手动播放后才恢复。测试另行模拟焦点丢失。真机复测时，在后台用 `adb shell dumpsys audio` 确认当前焦点栈中无 Luma，再用其他应用验证实际出声。历史日志中的焦点申请记录不表示仍持有焦点。
 
+## 音源订阅
+
+在上述模拟器安装独立测试包后运行以下命令。测试会重置测试包的音源数据，使用模拟下载响应和示例脚本，无需真实共享链接。
+
+```powershell
+adb -s emulator-5554 shell am instrument -w -r -e feed 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys
+```
+
+应看到 Subscriptions OK 和 PASS。检查首次确认、加密存储、同内容绑定、到期检测、推迟和确认更新、保留别名与音质、跳过旧版本、无效脚本保护、停用与取消订阅。
+
 ## 其他播放检查
 
 电视导航和手机触控测试均覆盖设备默认值。测试包含电视夜间模式、Leanback、手机触摸屏、无设备特征时的安装包回退、旧版固定采样率开关、显式关闭项和手动更新渠道。恢复播放默认值后应保留曲库及歌词偏好，并保持 USB 与 DoP 不受电视 PCM 设置影响。

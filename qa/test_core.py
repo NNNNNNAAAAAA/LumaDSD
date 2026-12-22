@@ -12,6 +12,19 @@ import java.nio.*;
 import java.nio.charset.*;
 class CoreTest {
     public static void main(String[] args) throws Exception {
+        String source="/**\n * @version 1.0.2\n */\nmodule.exports={version:'9.0.0'}";
+        assert SourceFeed.version(source).equals("1.0.2");
+        assert SourceFeed.version("module.exports={version:'1.4'}").equals("1.4");
+        assert SourceFeed.version("#EXTM3U").isEmpty();
+        assert SourceFeed.older("2.10.0","2.9");
+        assert !SourceFeed.older("2.10","2.10.0");
+        assert !SourceFeed.older("2.9.9","2.10");
+        assert !SourceFeed.older("","1.2.3");
+        assert !SourceFeed.digest(source).equals(SourceFeed.digest(source+";"));
+        assert SourceFeed.digest(source).equals(SourceFeed.digest("\ufeff"+source.replace("\n","\r\n")+"\n"));
+        assert SourceFeed.due(SourceFeed.DAY+1,1)&&!SourceFeed.due(SourceFeed.DAY,1);
+        assert SourceFeed.due(123,0)&&SourceFeed.due(10,11);
+        System.out.println("PASS: subscription change detection, metadata, rollback checks, clock and 24h cadence");
         jcifs.CIFSContext guest=SmbClient.forLibrary("","");
         String testKey=UUID.randomUUID().toString();
         jcifs.CIFSContext one=SmbClient.forLibrary("qa\\reader",testKey);
@@ -221,5 +234,5 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(test, encoding='utf-8')
     dep = str(root / 'local/libs/*')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'TagText', 'Lrc', 'LyricMatch', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'TagText', 'Lrc', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

@@ -265,10 +265,10 @@ public class Main extends Activity {
     }
     protected void onStart(){super.onStart();stopped=false;}
     protected void onResume(){
-        super.onResume();resumed=true;updates.resume();
+        super.onResume();resumed=true;updates.resume();online.foreground(true);
         timer.postDelayed(()->{if(resumed&&hasWindowFocus())updates.check(false);},2600);
     }
-    protected void onPause(){shelf.remember();resumed=false;super.onPause();}
+    protected void onPause(){shelf.remember();resumed=false;online.foreground(false);super.onPause();}
     final Runnable tick=new Runnable(){public void run(){
         if(resumed&&song!=null){
             long at=song.position(),len=song.duration;

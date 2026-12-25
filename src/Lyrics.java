@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 
 final class Lyrics {
     final Main m;
+    final TimingSync sync;
     final SharedPreferences prefs;
     final LinearLayout panel;
     final ListView list;
@@ -140,7 +141,7 @@ final class Lyrics {
     volatile int version;
     String key="",source="";
     Lyrics(Main m){
-        this.m=m;prefs=m.prefs;
+        this.m=m;prefs=m.prefs;sync=new TimingSync(this);
         panel=m.line(true);
         LinearLayout top=m.line(false);m.add(panel,top,-1,38,0);
         label=m.text("歌词",13,Main.MINT);m.add(top,label,0,-1,1);
@@ -260,7 +261,9 @@ final class Lyrics {
         return text;
     }
     void display(Engine job,int v,String raw,String labelText,long base){
-        Lrc parsed=Lrc.parse(convert(raw));
+        Song song=job.item;
+        String converted=convert(raw);
+        Lrc parsed=Lrc.parse(converted);
         m.post(job,()->{
             if(version!=v)return;
             stopSlide();lrc=parsed;current=-1;dots=0;origin=base;hold=0;
@@ -270,6 +273,7 @@ final class Lyrics {
             if(Main.PHONE)m.lyricSpace(!parsed.lines.isEmpty());
             update(job.position());
             if(current<0)list.setSelectionFromTop(0,0);
+            sync.displayed(job,song,v,parsed,converted);
         });
     }
     void refreshLabel(){

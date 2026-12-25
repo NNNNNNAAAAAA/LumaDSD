@@ -871,6 +871,34 @@ public class TvKeys extends Instrumentation {
         check(attempted.get()&&wrong.track==null,"duration mismatch falls back");
         log("Routes OK: indexed CUE, original queue, seek, opt out, live rejection, fallback");
     }
+    void timingCache()throws Exception{
+        String words="[00:01.00]<00:01.00>测试<00:01.30>行<00:02.30>\n[00:03.00]<00:03.00>第二<00:03.50>行<00:04.20>";
+        String plain="[00:01.00]测试行\n[00:03.00]第二行";
+        Song song=new Song("test","demo.flac");song.title="demo"+System.nanoTime();song.artist="fixture";
+        String file=new TimingMap(song.title,song.artist,8000,0,Lrc.parse(words)).name;
+        File saved=new File(new File(m.getNoBackupFilesDir(),"timing"),file);
+        ui(()->{
+            check("仅本机".equals(m.lyrics.sync.status()),"cloud off by default");
+            m.lyrics.sync.open();
+        });
+        tap("取消");
+        ui(()->{
+            Engine e=m.song=new Engine(m,new Library("","","",m.local),song);
+            e.duration=8000;
+            m.lyrics.display(e,++m.lyrics.version,words,"fixture",0);
+        });
+        until(()->saved.length()==112,"saved on device");
+        ui(()->{
+            m.lyrics.display(m.song,++m.lyrics.version,plain,"fixture",0);
+            m.lyrics.current=0;
+        });
+        until(()->m.lyrics.lrc.words&&m.lyrics.lrc.lines.get(1).words,"reused locally");
+        ui(()->{
+            check(m.lyrics.lrc.lines.get(1).spans.get(3500L)==2,"word boundary");
+            m.song.cancel();m.song=null;m.lyrics.reset();
+        });
+        log("Timing OK: opt-in, dialog, local cache and matching");
+    }
     void subscriptions()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
@@ -880,6 +908,7 @@ public class TvKeys extends Instrumentation {
         host.deleteDatabase("sources.db");
         m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         until(()->m.resumed&&!m.loading,"launch");
+        timingCache();
         String address="https://example.org/source.js?demo=1";
         String original="// @name Demo\n// @version 1.0.0\nmodule.exports={platform:'Demo',search:async()=>({data:[],isEnd:true})}";
         String revised=original.replace("1.0.0","1.1.0");

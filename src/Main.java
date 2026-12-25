@@ -684,6 +684,7 @@ public class Main extends Activity {
         super.onStop();
     }
     protected void onDestroy(){
+        if(lyrics!=null)lyrics.sync.close();
         karaoke.close();
         hdmiSlot.clear();
         if(sources!=null)sources.clearHome();

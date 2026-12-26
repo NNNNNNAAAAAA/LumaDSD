@@ -1,5 +1,17 @@
 # 播放回归测试
 
+## 歌曲菜单和手动搜词
+
+使用下方的独立电视与手机测试包，在静音模拟器上分别运行。测试使用模拟平台响应、本地索引和示例歌单，不需要联网或播放音乐。
+
+~~~powershell
+adb -s emulator-5554 shell am instrument -w -r -e detail 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys
+adb -s emulator-5554 shell am instrument -w -r -e detail 1 net.lumadsd.touch/net.lumadsd.tv.TvKeys
+~~~
+
+检查 QQ 曲目编号、查询词编码、服务异常和空结果的区分、建议曲目的身份校验，以及四个平台的专辑和歌手信息。界面测试从歌曲、队列及在线列表查看专辑，选择合唱歌手，逐级返回并核对原有搜索、队列和存储。连续打开普通曲目与 CUE 分轨的手动搜词框，核对可编辑的当前歌名和光标位置。
+
+
 ## SMB 目录分组
 
 在静音 x86_64 模拟器上先执行 `.\build.ps1 -Variants tv64,mobile64 -Emulator`。以下两个独立测试包不申请网络权限，使用保留的示例地址和本地测试目录。

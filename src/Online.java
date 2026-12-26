@@ -811,7 +811,7 @@ final class Online {
                 ArrayList<Choice> choices=items(id,data.tracks,"");
                 ArrayList<Song> tracks=new ArrayList<>();
                 for(Choice c:choices)tracks.add(c.song);
-                post(()->home.result(session,tracks,data.more,n->play(choices,n),n->options(choices.get(n))));
+                post(()->home.result(session,tracks,data.more,data.note,n->play(choices,n),n->options(choices.get(n),choices)));
             }catch(Exception|StackOverflowError e){
                 String why=e instanceof WebAudio.Problem?e.getMessage():"无法读取曲目，请检查网络或切换平台";
                 post(()->home.failed(session,why));
@@ -899,6 +899,81 @@ final class Online {
         Song song;JSONObject row;String label,blocked="";
         final ArrayList<Choice> alternatives=new ArrayList<>();
     }
+    static final class Selection{
+        final JSONObject row;
+        final List<Choice> visible;
+        Selection(JSONObject row,List<Choice> visible){this.row=row;this.visible=visible;}
+        boolean hasAlbum(){return !RelatedCatalog.id(row,null).isEmpty();}
+    }
+    void related(Song song,Selection selection,String artist,String label){
+        if(!enabled(song.id)){m.message("音乐源不可用");return;}
+        String title=artist==null?label.isEmpty()?"专辑":"专辑 · "+label:"歌手 · "+label;
+        SourceStrip.Page view=m.sources.detail(song.id,title);
+        run("无法读取歌曲信息",view,()->{
+            JSONObject row=selection==null?read(song.id,song.path):selection.row;
+            if(!song.path.equals(SourceFormat.path(row)))throw new IOException();
+            Selection origin=selection!=null?selection:new Selection(row,Collections.emptyList());
+            post(()->{if(view.current())relatedPage(song.id,origin,artist,label,title,1,0,view);});
+        });
+    }
+    private static boolean matches(Song song,String artist,String label){
+        return artist==null?!label.isEmpty()&&label.equalsIgnoreCase(song.album.trim()):
+            Artists.credits(song.artist).containsKey(artist);
+    }
+    private void relatedPage(String id,Selection origin,String artist,String label,String title,int page,int offset,SourceStrip.Page view){
+        run("无法读取曲目",view,()->{
+            Grant grant=new Grant(id,name(id),view.network);grant.check();
+            boolean lx=isLx(id),album=artist==null;
+            String platform=origin.row.optString("source"),target=lx?RelatedCatalog.id(origin.row,artist):"";
+            if(target.isEmpty()&&label.isEmpty()){
+                post(()->view.show(new String[]{"这首歌没有专辑信息 · 返回"},i->m.sources.up()));return;
+            }
+            boolean exact=!target.isEmpty(),more=false,retry=false;
+            String note=exact?"":"按"+(album?"专辑名":"署名")+"匹配";
+            ArrayList<Choice> found=new ArrayList<>();
+            int nextOffset=0;
+            try{
+                if(lx&&PlatformCatalog.PLATFORMS.contains(platform)){
+                    PlatformCatalog data;
+                    if(exact){
+                        String url=RelatedCatalog.url(platform,album,target,page);
+                        data=RelatedCatalog.parse(platform,album,target,label,page,PlatformCatalog.request(url,grant,view.network));
+                    }else data=PlatformCatalog.fetch(platform,false,label,page,grant,view.network);
+                    if(!data.note.isEmpty())note=data.note;
+                    found=items(id,data.tracks,"");more=data.more;
+                }else if(!lx&&"歌单".equals(prefs.getString("kind."+id,""))){
+                    found=items(id,read(id,"").getJSONArray("tracks"),"");note="当前歌单";
+                }else if(searchable(id)){
+                    JSONObject data=MediaServer.supports(prefs.getString("kind."+id,""))?
+                        MediaServer.load(read(id,"")).browse(label,null,page):
+                        grant.call(read(id,""),new JSONObject().put("op","search").put("query",label).put("page",page).put("offset",offset));
+                    found=items(id,data.getJSONArray("tracks"),"");
+                    more=data.optBoolean("more");nextOffset=Math.max(0,data.optInt("offset"));
+                }else note="当前列表";
+            }catch(Exception e){
+                grant.check();
+                if(page!=1)throw e;
+                retry=true;note="仅当前列表";
+            }
+            grant.check();
+            if(!exact)found.removeIf(c->!matches(c.song,artist,label));
+            if(page==1&&(!exact||found.isEmpty())){
+                if(found.isEmpty())note="仅当前列表";
+                // Only include already visible rows from this source and platform.
+                Set<String> seen=new HashSet<>();
+                for(Choice c:found)seen.add(c.song.key());
+                for(Choice c:origin.visible)if(c.song.id.equals(id)&&(!lx||platform.equals(c.row.optString("source")))&&
+                        (exact?target.equals(RelatedCatalog.id(c.row,artist)):matches(c.song,artist,label))&&seen.add(c.song.key()))found.add(c);
+                for(Choice c:items(id,new JSONArray().put(origin.row),""))if(seen.add(c.song.key()))found.add(c);
+            }
+            int next=nextOffset;
+            Runnable advance=more&&page<100&&(next==0||next>offset)?
+                ()->relatedPage(id,origin,artist,label,title,next==0?page+1:page,next,view.child(title)):null;
+            if(retry)advance=()->{view.loading();relatedPage(id,origin,artist,label,title,page,offset,view);};
+            if(page>1||more)note=(note.isEmpty()?"":note+" · ")+"第 "+page+" 页";
+            show(found,advance,view,note,retry?"暂时无法读取完整列表 · 点此重试":"下一页",true);
+        });
+    }
     private void combine(ArrayList<Choice> results,SourceStrip.Page page){
         LinkedHashMap<String,Choice> songs=new LinkedHashMap<>();
         for(Choice c:results){
@@ -931,12 +1006,24 @@ final class Online {
         return list;
     }
     private void show(ArrayList<Choice> list,Runnable next,SourceStrip.Page page){
+        show(list,next,page,"","下一页",false);
+    }
+    private void show(ArrayList<Choice> list,Runnable next,SourceStrip.Page page,String note,String tail,boolean related){
         post(()->{
             if(!page.current())return;
-            page.title=(page.title==null?name(page.id):page.title)+" · "+list.size()+" 首";
+            page.title=(page.title==null?name(page.id):page.title);
+            page.subtitle=(note.isEmpty()?"":note+" · ")+list.size()+" 首";
             ArrayList<String> names=new ArrayList<>();
-            for(Choice c:list)names.add(c.label+(c.alternatives.isEmpty()?"":" · "+(1+c.alternatives.size())+" 个版本"));
-            if(next!=null)names.add("下一页");
+            for(Choice c:list){
+                String label=c.label;
+                if(related){
+                    Song s=c.song;
+                    String sub=s.artist+(s.artist.isEmpty()||s.album.isEmpty()?"":" · ")+s.album;
+                    label=(c.blocked.isEmpty()?"":"["+c.blocked+"] ")+s.title+(sub.isEmpty()?"":"\n"+sub);
+                }
+                names.add(label+(c.alternatives.isEmpty()?"":" · "+(1+c.alternatives.size())+" 个版本"));
+            }
+            if(next!=null)names.add(tail);
             page.show(names.toArray(new String[0]),n->{
                 if(n==list.size()){next.run();return;}
                 Choice selected=list.get(n);
@@ -948,24 +1035,24 @@ final class Online {
                     page.child("选择来源 · "+selected.song.title).show(versions,i->{
                         ArrayList<Choice> queue=new ArrayList<>(list);
                         queue.set(n,options.get(i));play(queue,n);
-                    },options.size(),i->favorite(options.get(i)));
+                    },options.size(),i->favorite(options.get(i),list));
                     return;
                 }
                 play(list,n);
-            },list.size(),n->options(list.get(n)));
+            },list.size(),n->options(list.get(n),list));
         });
     }
-    private void options(Choice c){
+    private void options(Choice c,List<Choice> list){
         if(!c.alternatives.isEmpty()){
             ArrayList<Choice> versions=new ArrayList<>(c.alternatives);
             versions.add(0,c);
             String[] labels=versions.stream().map(v->name(v.song.id)+" · "+v.song.album).toArray(String[]::new);
-            m.shelf.select("选择歌曲版本",labels,i->favorite(versions.get(i)));
-        }else favorite(c);
+            m.shelf.select("选择歌曲版本",labels,i->favorite(versions.get(i),list));
+        }else favorite(c,list);
     }
-    private void favorite(Choice c){
+    private void favorite(Choice c,List<Choice> list){
         Song song=c.song;
-        m.shelf.actions(song,null,done->run("无法保存在线曲目",()->{
+        m.shelf.actions(song,null,new Selection(c.row,list),done->run("无法保存在线曲目",()->{
             if(!enabled(song.id)||!song.path.equals(SourceFormat.path(c.row)))throw new IOException();
             save(song.id,song.path,c.row);
             post(done);

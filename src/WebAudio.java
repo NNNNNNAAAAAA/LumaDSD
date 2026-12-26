@@ -12,7 +12,9 @@ import java.nio.charset.StandardCharsets;
 /** Public HTTPS only. DNS is checked on the actual connection, including each redirect. */
 final class WebAudio implements ReadAhead.Source {
     static final class Problem extends IOException{
-        Problem(String description){super(description);}
+        final int httpStatus;
+        Problem(String description){this(description,0);}
+        Problem(String description,int status){super(description);httpStatus=status;}
     }
     // Keep exception text, URLs, query strings and credentials out of diagnostics.
     static String failure(Exception e,boolean reading){
@@ -120,7 +122,7 @@ final class WebAudio implements ReadAhead.Source {
         Call call=client.newCall(b.build());
         call.timeout().timeout(12,TimeUnit.SECONDS);
         try(Response r=network.execute(call)){
-            if(r.code()!=200||r.body()==null)throw new Problem("音源接口响应异常 ("+r.code()+")");
+            if(r.code()!=200||r.body()==null)throw new Problem("音源接口响应异常 ("+r.code()+")",r.code());
             return new String(read(r.body().byteStream(),max),StandardCharsets.UTF_8);
         }
     }

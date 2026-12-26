@@ -87,8 +87,12 @@ final class Shelf {
         new LumaDialog(m).setTitle(title).setItems(names,(d,i)->action.accept(i)).setNegativeButton("返回",null).show();
     }
     void input(String title,String hint,Consumer<String> action){
+        input(title,hint,"",action);
+    }
+    void input(String title,String hint,String value,Consumer<String> action){
         LinearLayout l=m.line(true);l.setPadding(m.px(18),0,m.px(18),0);
-        EditText t=m.input(l,hint,"",false);
+        EditText t=m.input(l,hint,value,false);
+        if(t.length()>0)t.setSelection(t.length());
         new LumaDialog(m).setTitle(title).setView(l).setNegativeButton("取消",null)
             .setPositiveButton("确定",(d,i)->{String v=t.getText().toString().trim();if(!v.isEmpty())action.accept(v);}).show();
     }
@@ -118,8 +122,16 @@ final class Shelf {
     void dismissMenu(){
         if(!browsing())return;
         if(page.inQueue())page.backFromQueue();
-        page.hideSearch();page.setVisibility(View.GONE);m.filesPanel.setVisibility(View.VISIBLE);
+        suspendPage();
         if(!Main.PHONE)m.sources.list().requestFocus();
+    }
+    void suspendPage(){
+        page.remember();page.hideSearch();page.setVisibility(View.GONE);m.filesPanel.setVisibility(View.VISIBLE);
+    }
+    void resumePage(){
+        m.filesPanel.setVisibility(View.GONE);page.setVisibility(View.VISIBLE);
+        page.render(true);
+        if(!Main.PHONE)page.focusList();
     }
     void changed(){if(browsing())page.refresh(false);}
     void timer(){
@@ -135,10 +147,10 @@ final class Shelf {
         actions(m.queue.get(m.index),null);
     }
     void actions(Song s,String list){
-        actions(s,list,null);
+        actions(s,list,null,null);
     }
     // Unplayed web results must retain their playback descriptor only when saved.
-    void actions(Song s,String list,Consumer<Runnable> prepare){
+    void actions(Song s,String list,Online.Selection row,Consumer<Runnable> prepare){
         boolean fav=db.has(Index.FAV,s);
         boolean playing=m.song!=null&&m.song.item.key().equals(s.key());
         Map<String,String> credits=Artists.credits(s.artist);
@@ -150,6 +162,13 @@ final class Shelf {
             labels.add((saved.containsKey(key)?"取消收藏艺术家":"收藏艺术家")+" · "+credits.get(key));
         }else if(!credits.isEmpty())labels.add("收藏艺术家 · 选择歌手");
         else if(!Online.is(s.id)&&!s.cue)labels.add("读取标签并收藏艺术家");
+        boolean probe=!Online.is(s.id)&&!s.cue;
+        int viewAlbum=labels.size();
+        String album=s.album.trim();
+        labels.add("查看专辑"+(!album.isEmpty()?"\n"+album:probe||row==null||row.hasAlbum()?"":"\n音源未提供专辑"));
+        int viewArtist=labels.size();
+        labels.add("查看歌手"+(credits.size()==1?"\n"+credits.values().iterator().next():
+            credits.size()>1?"\n选择歌手":probe?"":"\n未标注歌手"));
         int extra=labels.size();
         if(prepare==null)Collections.addAll(labels,"添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",
             Online.is(s.id)?"在线音源设置":s.id.equals(Index.OFF)?"移除离线副本":"下载到本机");
@@ -174,6 +193,9 @@ final class Shelf {
                 else saveFavorite(s,prepare,null,null);
                 return;
             }
+            if(i==viewArtist||i==viewAlbum){
+                viewRelated(s,row,i==viewAlbum,credits,probe);return;
+            }
             if(i<extra){chooseArtist(s,credits,prepare,false);return;}
             switch(i-extra){
                 case 0:playlists(s);break;
@@ -185,6 +207,40 @@ final class Shelf {
                 case 2:if(Online.is(s.id))m.online.open();else if(s.id.equals(Index.OFF))removeCopy(s);else download(s);break;
                 default:if(list!=null){db.unlink(list,s);m.message("已移除");changed();}break;
             }
+        });
+    }
+    private void viewRelated(Song s,Online.Selection row,boolean album,Map<String,String> credits,boolean probe){
+        if(probe&&(album?s.album.trim().isEmpty():credits.isEmpty())){
+            readTags(s,copy->viewRelated(copy,null,album,Artists.credits(copy.artist),false));
+            return;
+        }
+        if(album){
+            if(s.album.trim().isEmpty()&&(row==null?!Online.is(s.id):!row.hasAlbum())){
+                m.message("这首歌没有专辑信息");return;
+            }
+            related(s,row,null,s.album.trim());return;
+        }
+        if(credits.isEmpty()){m.message("这首歌没有歌手信息");return;}
+        String[] keys=credits.keySet().toArray(new String[0]);
+        IntConsumer open=i->related(s,row,keys[i],credits.get(keys[i]));
+        if(keys.length==1)open.accept(0);
+        else select("选择歌手",credits.values().toArray(new String[0]),open);
+    }
+    private void related(Song s,Online.Selection row,String artist,String name){
+        if(Online.is(s.id)){m.online.related(s,row,artist,name);return;}
+        boolean fromLibrary=browsing(),fromPlayer=m.libraryPanel.getVisibility()!=View.VISIBLE;
+        if(!fromLibrary)openPage();
+        else if(fromPlayer)m.expand(false);
+        page.related(s,artist,name,fromLibrary,fromPlayer);
+    }
+    private void readTags(Song s,Consumer<Song> done){
+        Library lib=source(s.id);
+        if(lib==null){m.message("音乐源不可用");return;}
+        m.message("正在读取歌曲标签…");
+        m.extras.execute(()->{
+            Song copy=new Song(s.id,s.path);copy.art=s.art;copy.lrc=s.lrc;
+            Engine.probe(m,lib,copy);
+            post(()->done.accept(copy));
         });
     }
     private void saveFavorite(Song s,Consumer<Runnable> prepare,String key,String name){
@@ -214,17 +270,10 @@ final class Shelf {
     }
     private void chooseArtist(Song s,Map<String,String> credits,Consumer<Runnable> prepare,boolean showNames){
         if(credits.isEmpty()){
-            Library lib=source(s.id);
-            if(lib==null){m.message("音乐源不可用");return;}
-            m.message("正在读取艺术家…");
-            m.extras.execute(()->{
-                Song copy=new Song(s.id,s.path);copy.art=s.art;copy.lrc=s.lrc;
-                Engine.probe(m,lib,copy);
+            readTags(s,copy->{
                 Map<String,String> names=Artists.credits(copy.artist);
-                post(()->{
-                    if(names.isEmpty()){m.message("未读取到艺术家标签");return;}
-                    chooseArtist(copy,names,null,true);
-                });
+                if(names.isEmpty()){m.message("未读取到艺术家标签");return;}
+                chooseArtist(copy,names,null,true);
             });
             return;
         }

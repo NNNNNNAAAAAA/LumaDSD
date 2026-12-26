@@ -440,7 +440,7 @@ public class Main extends Activity {
         if(tv!=null&&tv.back())return;
         if((PHONE?playerPanel:lyrics.panel).getVisibility()==View.VISIBLE){expand(false);return;}
         if(shelf.browsing()){shelf.page.back();return;}
-        if(sources.home!=null&&sources.home.back())return;
+        if(sources.showingHome()&&sources.home.back())return;
         if(sources.up())return;
         if(sources.online()){sources.files();if(tv!=null)sources.focusTab();return;}
         if(!atRoot()&&lib!=null){up();return;}

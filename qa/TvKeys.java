@@ -25,9 +25,10 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean mixTest,focusTest,feedTest,routeTest,smbTest,singTest;
+    private boolean mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        detailTest=b!=null&&"1".equals(b.getString("detail"));
         singTest=b!=null&&"1".equals(b.getString("sing"));
         smbTest=b!=null&&"1".equals(b.getString("smb"));
         if(b!=null){routeTest="1".equals(b.getString("routes"));feedTest="1".equals(b.getString("feed"));retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
@@ -523,6 +524,43 @@ public class TvKeys extends Instrumentation {
         JSONObject results=new JSONObject().put("result",new JSONObject().put("songCount",60).put("songs",songs));
         check(new PlatformCatalog("wy",true,1,results).more&&!new PlatformCatalog("wy",true,2,results).more,"last page");
         try{PlatformCatalog.url("unknown",false,"",1);throw new AssertionError("unknown platform");}catch(IOException ok){}
+        String query="云 + Moon & Sun";
+        String qq=PlatformCatalog.url("tx",false,query,3);
+        JSONObject request=new JSONObject(java.net.URLDecoder.decode(qq.substring(qq.indexOf("?data=")+6),"UTF-8"));
+        JSONObject params=request.getJSONObject("req").getJSONObject("param");
+        check(qq.startsWith("https://u.y.qq.com/")&&query.equals(params.getString("query"))&&params.getInt("page_num")==3,"QQ escaped query");
+        JSONObject song=new JSONObject("{id:7,mid:'m7',name:'Duet',singer:[{name:'One',mid:'p1'},{name:'Two',mid:'p2'}],album:{mid:'a1',name:'LP'},interval:210}");
+        JSONObject reply=new JSONObject("{code:0,req:{code:0,data:{code:0,meta:{curpage:1,sum:0},body:{song:{list:[]}}}}}");
+        check(new PlatformCatalog("tx",true,1,reply).tracks.length()==0,"legitimate empty response");
+        JSONObject req=reply.getJSONObject("req");
+        req.put("code",2001);
+        try{new PlatformCatalog("tx",true,1,reply);throw new AssertionError("QQ error hidden");}catch(WebAudio.Problem expected){}
+        req.put("code",0).getJSONObject("data").getJSONObject("body").getJSONObject("song").getJSONArray("list").put(song);
+        JSONObject duet=new PlatformCatalog("tx",true,1,reply).tracks.getJSONObject(0);
+        check(duet.getString("id").equals("tx:m7")&&duet.getJSONObject("musicInfo").getLong("songId")==7&&
+            duet.getString("artist").equals("One / Two")&&RelatedCatalog.id(duet,"two").equals("p2")&&
+            RelatedCatalog.id(duet,null).equals("a1")&&RelatedCatalog.id(duet,"other").isEmpty(),"modern QQ metadata");
+        JSONObject suggestion=new JSONObject("{id:7,mid:'m7',name:'Duet',singer:'Fallback'}");
+        JSONObject batch=new JSONObject("{d0:{code:0,data:{}}}");
+        batch.getJSONObject("d0").getJSONObject("data").put("track_info",song);
+        PlatformCatalog suggested=QqCatalog.suggestions(java.util.Collections.singletonList(suggestion),batch);
+        check(!suggested.more&&!suggested.note.isEmpty()&&suggested.tracks.getJSONObject(0).getString("artist").equals("One / Two"),"suggested track details");
+        suggestion.put("mid","other");
+        check(QqCatalog.suggestions(java.util.Collections.singletonList(suggestion),batch).tracks.getJSONObject(0).getString("artist").equals("Fallback"),"wrong suggestion ID");
+        JSONObject album=new JSONObject("{code:0,req:{code:0,data:{albumMid:'a1',totalNum:1,songList:[]}}}");
+        album.getJSONObject("req").getJSONObject("data").getJSONArray("songList").put(new JSONObject().put("songInfo",song));
+        check(RelatedCatalog.parse("tx",true,"a1","LP",1,album).tracks.getJSONObject(0).getString("id").equals("tx:m7"),"album song");
+        try{RelatedCatalog.parse("tx",true,"other","LP",1,album);throw new AssertionError("wrong album");}catch(IOException expected){}
+        JSONObject kgAlbum=new JSONObject("{data:{total:1,info:[{filename:'One - Song',album_id:21,audio_id:44,hash:'abc'}]}}");
+        JSONObject track=RelatedCatalog.parse("kg",true,"21","LP",1,kgAlbum).tracks.getJSONObject(0);
+        check(track.getString("album").equals("LP")&&track.getString("title").equals("Song")&&track.getJSONObject("musicInfo").getString("hash").equals("abc"),"Kugou album");
+        JSONObject kwSinger=new JSONObject("{total:1,musiclist:[{name:'Duet',artist:'One&Two',allartistid:'31&32',musicrid:12,albumid:'21'}]}");
+        track=RelatedCatalog.parse("kw",false,"31","One",1,kwSinger).tracks.getJSONObject(0);
+        check(RelatedCatalog.id(track,"two").equals("32")&&RelatedCatalog.id(track,null).equals("21"),"Kuwo credits");
+        songs.put(new JSONObject().put("id",31).put("name","Test"));
+        JSONObject wySinger=new JSONObject("{code:200,artist:{id:123}}").put("hotSongs",songs);
+        check(RelatedCatalog.parse("wy",false,"123","One",2,wySinger).tracks.getJSONObject(0).getString("id").equals("wy:31"),"artist second page");
+        try{RelatedCatalog.url("kg",true,"1&page=2",1);throw new AssertionError("unsafe ID");}catch(IOException expected){}
         log("Catalog OK");
     }
     void plugins()throws Exception{
@@ -1243,8 +1281,114 @@ public class TvKeys extends Instrumentation {
         log("SMB folders OK: grouped tabs, separate manager, port, pin, saved roots, queue, Back, restore, collapse");
     }
 
+    void chooseRow(String text)throws Exception{
+        // LumaDialog resizes on show. Wait for the final hit target before injecting touch.
+        waitForIdleSync();
+        getUiAutomation().waitForIdle(320,5000);
+        tap(text);
+    }
+    void checkLyricInput(Song song)throws Exception{
+        ui(()->{
+            m.song=new Engine(m,new Library("","","",m.local),song);
+            m.song.paused=true;m.song.buffering=false;
+            m.lyrics.settings();
+        });
+        chooseRow("手动搜索歌词");
+        String title=song.title;
+        boolean found=false;
+        for(int i=0;i<30&&!found;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null&&host.getPackageName().contentEquals(root.getPackageName())){
+                for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(title)){
+                    if(!node.isEditable()||!title.contentEquals(node.getText()))continue;
+                    check(node.getTextSelectionStart()==title.length()&&node.getTextSelectionEnd()==title.length(),"cursor after song title");
+                    Bundle b=new Bundle();
+                    b.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,title+" Singer");
+                    check(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT,b),"editable lyric query");
+                    found=true;break;
+                }
+            }
+            if(!found)Thread.sleep(150);
+        }
+        check(found,"prefilled lyric title");chooseRow("取消");
+        until(()->m.hasWindowFocus(),"close lyric input");
+        ui(()->m.song=null);
+    }
+    void details()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).commit();
+        new Catalog(prefs).save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        String id="web-detail";
+        host.getSharedPreferences("sources",0).edit().clear().putString(id,"示例歌单").putString("kind."+id,"歌单").commit();
+        host.deleteDatabase("tracks.db");host.deleteDatabase("sources.db");
+        Song local=new Song("qa","album/one.flac");local.artist="甲 / 乙";local.title="月下合唱";local.album="试音";
+        Song other=new Song("qa","album/two.flac");other.artist="丙";other.title="第二首";other.album="试音";
+        Song cue=new Song("qa","disc.flac");cue.cue=true;cue.from=30000;cue.to=98000;
+        cue.title="星光 (Live)";cue.artist="乙";cue.album="现场";
+        try(Index ix=new Index(host)){ix.put(local,1);ix.put(other,1);ix.put(cue,1);}
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.hasWindowFocus()&&m.resumed&&!m.loading,"launch detail test");
+        checkLyricInput(local);checkLyricInput(cue);
+        log("Manual lyrics OK: current title, cursor, edit and cancel, next CUE track");
+        ui(()->{m.queue.clear();m.queue.add(local);m.index=0;m.shelf.menu();});
+        p=m.shelf.page;
+        until(()->!p.loading&&p.shown.size()==3,"indexed songs");
+        ui(()->p.search.setText("月下"));
+        until(()->p.shown.size()==1,"library filter");
+        ui(()->p.options(0));chooseRow("查看专辑");
+        until(()->p.shown.size()==2&&p.shown.stream().allMatch(s->s.album.equals("试音")),"album view");
+        key(KeyEvent.KEYCODE_BACK);
+        until(()->p.shown.size()==1&&p.state.query.equals("月下"),"restore library search");
+        ui(()->p.options(0));chooseRow("查看歌手");chooseRow("乙");
+        until(()->p.shown.size()==2&&p.shown.stream().anyMatch(s->s.cue),"selected singer");
+        key(KeyEvent.KEYCODE_BACK);
+        ui(()->m.shelf.queuePage());
+        until(()->p.inQueue()&&!p.loading&&p.shown.size()==1,"queue");
+        ui(()->p.options(0));chooseRow("查看专辑");
+        until(()->!p.inQueue()&&p.shown.size()==2,"album from queue");
+        key(KeyEvent.KEYCODE_BACK);until(()->p.inQueue()&&p.shown.size()==1,"back to queue");
+        ui(()->m.shelf.dismissMenu());
+        JSONObject data=SourceFormat.parse("[{url:'https://example.org/a.flac',title:'合唱曲',artist:'甲 / 乙',album:'合辑'},"+
+            "{url:'https://example.org/b.flac',title:'单曲',artist:'甲',album:'合辑'},"+
+            "{url:'https://example.org/c.flac',title:'独唱',artist:'乙',album:'其他'}]");
+        java.lang.reflect.Method save=Online.class.getDeclaredMethod("save",String.class,String.class,JSONObject.class);
+        save.setAccessible(true);save.invoke(m.online,id,"",data);
+        ui(()->m.sources.open(id));
+        until(()->m.sources.actions.getCount()==3,"online list");
+        chooseRow("合唱曲 的歌曲选项");chooseRow("查看专辑");
+        until(()->m.sources.nested()&&m.sources.actions.getCount()==2&&m.sources.actions.getItemAtPosition(1).toString().startsWith("单曲"),"online album");
+        chooseRow("合唱曲 的歌曲选项");chooseRow("查看歌手");chooseRow("乙");
+        until(()->m.sources.actions.getCount()==2&&m.sources.actions.getItemAtPosition(1).toString().startsWith("独唱"),"online singer");
+        key(KeyEvent.KEYCODE_BACK);until(()->m.sources.actions.getCount()==2,"back to album");
+        key(KeyEvent.KEYCODE_BACK);until(()->!m.sources.nested()&&m.sources.actions.getCount()==3,"back to online");
+        ui(()->check(m.queue.size()==1&&m.queue.get(0)==local&&m.index==0&&m.song==null,"queue unchanged"));
+        android.database.sqlite.SQLiteDatabase db=host.openOrCreateDatabase("sources.db",0,null);
+        try{check(android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM payload WHERE path!=''",null)==0,"browsing did not save tracks");}
+        finally{db.close();}
+        log("Detail navigation OK: indexed, queue, playlists, duet, two levels, no playback or writes");
+        JSONObject saved=data.getJSONArray("tracks").getJSONObject(0);
+        Song online=new Song(id,SourceFormat.path(saved));
+        online.title=saved.getString("title");online.artist=saved.getString("artist");online.album=saved.getString("album");
+        save.invoke(m.online,id,online.path,saved);
+        ui(()->{m.sources.files();m.queue.set(0,online);m.shelf.queuePage();});
+        until(()->p.inQueue()&&!p.loading&&p.shown.size()==1,"saved web queue");
+        ui(()->p.options(0));chooseRow("查看专辑");
+        until(()->!m.shelf.browsing()&&m.sources.actions.getCount()==2,"album from saved row");
+        key(KeyEvent.KEYCODE_BACK);
+        until(()->m.shelf.browsing()&&p.inQueue()&&p.shown.get(0)==online&&!m.sources.online(),"back to web queue");
+        ui(()->{m.shelf.dismissMenu();m.expand(true);m.shelf.current();});
+        chooseRow("查看歌手");chooseRow("乙");
+        until(()->m.libraryPanel.isShown()&&m.sources.actions.getCount()==2,"singer from player");
+        key(KeyEvent.KEYCODE_BACK);
+        until(()->!m.libraryPanel.isShown()&&m.queue.get(0)==online&&!m.sources.online(),"back to player");
+        log("Saved web queue and player restored");
+    }
+
     @Override public void onStart(){
         try{
+            if(detailTest){catalog();details();log("PASS");return;}
             if(singTest){songTiming();log("PASS");return;}
             if(smbTest){smbFolders();log("PASS");return;}
             if(routeTest){routes();log("PASS");return;}

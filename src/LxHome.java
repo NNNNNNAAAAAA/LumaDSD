@@ -122,10 +122,10 @@ final class LxHome extends LinearLayout {
         summary.setText("加载失败");
         notice(why+" · 点此重试",this::load);
     }
-    void result(WebAudio.Session session,List<Song> tracks,boolean more,IntConsumer select,IntConsumer options){
+    void result(WebAudio.Session session,List<Song> tracks,boolean more,String note,IntConsumer select,IntConsumer options){
         if(pending!=session)return;
         boolean find=!query.isEmpty();
-        summary.setText(find?"第 "+page+" 页 · "+tracks.size()+" 首":tracks.size()+" 首");
+        summary.setText((!note.isEmpty()?note+" · ":find?"第 "+page+" 页 · ":"")+tracks.size()+" 首");
         if(tracks.isEmpty()){
             notice("没有匹配歌曲，点此返回榜单",()->chart(fresh));return;
         }

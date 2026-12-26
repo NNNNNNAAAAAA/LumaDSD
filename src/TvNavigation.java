@@ -124,8 +124,8 @@ final class TvNavigation {
         }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
             moved=m.setting.requestFocus();
         }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_DOWN&&(m.sources.online()||m.servers.open())){
-            moved=m.sources.home!=null?m.sources.home.platform.requestFocus():restore();
-        }else if(m.sources.home!=null&&m.sources.home.platform.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
+            moved=m.sources.showingHome()?m.sources.home.platform.requestFocus():restore();
+        }else if(m.sources.showingHome()&&m.sources.home.platform.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
             moved=m.sources.focusTab();
         }else if(key==KeyEvent.KEYCODE_DPAD_LEFT&&rightList().hasFocus()){
             remember();
@@ -170,7 +170,7 @@ final class TvNavigation {
             "歌词    ← → 选择    返回键回到列表";
         else if(m.sources.hasFocus())text="← → 选择音源    确认键切换    ↓ 浏览    ↑ 顶部菜单";
         else if(p==null&&m.servers.open()&&!m.sources.online())text="← 播放控制    → 切换音源    确认打开目录    长按确认管理    返回键到顶部菜单";
-        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"长按确认收藏    ":"")+
+        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"长按确认打开歌曲选项    ":"")+
             (m.sources.nested()?"返回键上一级":m.sources.online()?"返回键回到目录":!m.atRoot()?"返回键上一级    ← ↑ ↑ 顶部菜单":
                 m.servers.hasParent()?"返回键回到服务器目录":"返回键到顶部菜单");
         else if(p.strip.hasFocus()&&p.atRoot())text="曲库分类    ← → 选择    确认键切换    "+

@@ -41,7 +41,8 @@ final class CollectionPage extends LinearLayout {
         final String title;
         ArrayList<Song> tracks;
         String playlist,artist,query="";
-        boolean savedOnly;
+        boolean savedOnly,returnFiles,returnPlayer;
+        Song anchor;
         int first,y,selection,selectionY,height;
         boolean orderChosen;
         State(int type,String title){this.type=type;this.title=title;}
@@ -189,7 +190,17 @@ final class CollectionPage extends LinearLayout {
             return;
         }
         if(history.isEmpty()){shelf.dismissMenu();return;}
-        state=history.pop();search.setText(state.query);render(true);if(!Main.PHONE)focusList();
+        State previous=state;
+        state=history.pop();search.setText(state.query);render(true);
+        if(previous.returnFiles)shelf.dismissMenu();
+        else if(!Main.PHONE)focusList();
+        if(previous.returnPlayer)m.expand(true);
+    }
+    void related(Song anchor,String artist,String name,boolean fromLibrary,boolean fromPlayer){
+        State target=new State(TRACKS,name);
+        target.anchor=anchor;target.artist=artist;
+        target.returnFiles=!fromLibrary;target.returnPlayer=fromPlayer;
+        hideSearch();push(target);
     }
     boolean inQueue(){return state.type==QUEUE;}
     void showQueue(boolean fromLibrary,boolean fromPlayer){
@@ -261,6 +272,16 @@ final class CollectionPage extends LinearLayout {
     }
     ArrayList<Song> tracks(){
         if(state.type!=TRACKS)return all;
+        if(state.anchor!=null){
+            Song anchor=state.anchor;
+            ArrayList<Song> result=new ArrayList<>();
+            if(state.artist!=null)result.addAll(artists.groups.getOrDefault(state.artist,new ArrayList<>()));
+            else for(Song s:all){
+                if(s.id.equals(anchor.id)&&s.album.trim().equalsIgnoreCase(state.title))result.add(s);
+            }
+            if(result.stream().noneMatch(s->s.key().equals(anchor.key())))result.add(anchor);
+            return result;
+        }
         if(state.artist!=null)return artists.groups.getOrDefault(state.artist,new ArrayList<>());
         if(Index.OFF.equals(state.playlist)){
             ArrayList<Song> local=new ArrayList<>();for(Song s:all)if(s.id.equals(Index.OFF))local.add(s);return local;
@@ -277,7 +298,7 @@ final class CollectionPage extends LinearLayout {
         }
     }
     boolean artistList(){return state.type==ARTISTS;}
-    boolean scoped(){return artistList()||state.artist!=null||Index.FAV.equals(state.playlist);}
+    boolean scoped(){return artistList()||state.artist!=null||state.anchor!=null||Index.FAV.equals(state.playlist);}
     void render(boolean restore){
         styleTabs();rows.clear();shown.clear();
         if(!restore&&m.tv!=null)m.tv.reset();

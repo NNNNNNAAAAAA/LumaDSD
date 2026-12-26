@@ -28,14 +28,25 @@ final class SourceStrip extends HorizontalScrollView {
         toolbar=m.line(false);m.add(web,toolbar,-1,46,0);
         back=m.button("‹ 返回",this::up);m.add(toolbar,back,68,35,0);back.setVisibility(GONE);
         heading=m.text("",18,Main.PAPER);heading.setPadding(m.px(9),0,0,0);m.add(toolbar,heading,0,-1,1);
-        actions=new ListView(m);
-        actions.setDivider(new ColorDrawable(0));actions.setDividerHeight(m.px(4));
-        actions.setDrawSelectorOnTop(true);
-        actions.setSelector(m.bg(0x244ebaa8,Main.MINT));
-        m.add(web,actions,-1,0,1);
+        actions=newList();
+    }
+    private ListView newList(){
+        ListView list=new ListView(m);
+        list.setDivider(new ColorDrawable(0));list.setDividerHeight(m.px(4));
+        list.setDrawSelectorOnTop(true);
+        list.setSelector(m.bg(0x244ebaa8,Main.MINT));
+        m.add(web,list,-1,0,1);
+        return list;
     }
     boolean online(){return page!=null;}
-    ListView list(){return online()?actions:m.servers.open()?m.servers.list:m.list;}
+    boolean showingHome(){return home!=null&&home.getVisibility()==VISIBLE;}
+    ListView list(){return showingHome()?home.list:online()?actions:m.servers.open()?m.servers.list:m.list;}
+    private void showHome(boolean visible){
+        if(home!=null){
+            home.setVisibility(visible?VISIBLE:GONE);home.list.setVisibility(visible?VISIBLE:GONE);
+        }
+        toolbar.setVisibility(visible?GONE:VISIBLE);actions.setVisibility(visible?GONE:VISIBLE);
+    }
     boolean focusTab(){return (selected!=null?selected:tabs.getChildAt(0)).requestFocus();}
     void files(){
         clearHome();
@@ -50,33 +61,38 @@ final class SourceStrip extends HorizontalScrollView {
         void home(String[] keys,String initial){
             if(page!=this||!m.online.isLx(id))return;
             clearHome();
-            toolbar.setVisibility(GONE);
-            home=new LxHome(m,id,keys,initial,actions);
+            // Keep the search input, scroll and pending response separate from detail rows.
+            home=new LxHome(m,id,keys,initial,newList());
             web.addView(home,0,new LinearLayout.LayoutParams(-1,-2));
-            home.start();
+            showHome(true);home.start();
         }
         Page parent;
-        boolean fromLibrary;
-        String title;
+        boolean fromLibrary,returnShelf,returnPlayer,returnFiles;
+        String title,subtitle="";
         String[] names;
         IntConsumer select,options;
         int tracks;
         int position,offset;
         final WebAudio.Session network=new WebAudio.Session();
         boolean current(){return page==this&&(id.isEmpty()||m.online.enabled(id));}
-        Page child(String label){
-            int pos=Main.PHONE?actions.getFirstVisiblePosition():actions.getSelectedItemPosition();
-            View row=actions.getChildAt(pos-actions.getFirstVisiblePosition());
+        Page child(String label){return child(id,label);}
+        Page child(String source,String label){
+            ListView list=list();
+            int pos=list.getSelectedItemPosition();
+            if(Main.PHONE||pos<list.getFirstVisiblePosition()||pos>list.getLastVisiblePosition())
+                pos=list.getFirstVisiblePosition();
+            View row=list.getChildAt(pos-list.getFirstVisiblePosition());
             position=Math.max(0,pos);offset=row==null?0:row.getTop();
-            Page next=new Page(id);
+            Page next=new Page(source);
             next.parent=this;next.title=label;
             page=next;next.loading();
             return next;
         }
         void loading(){
+            showHome(false);
             actions.setAdapter(null);actions.setOnItemClickListener(null);actions.setOnItemLongClickListener(null);
             heading.setText(title+"  ·  正在读取…");
-            back.setVisibility(parent==null&&!fromLibrary?GONE:VISIBLE);
+            back.setVisibility(parent==null&&!fromLibrary&&!returnFiles?GONE:VISIBLE);
             if(m.tv!=null)m.tv.reset();
         }
         void show(String[] names,IntConsumer select){
@@ -90,9 +106,14 @@ final class SourceStrip extends HorizontalScrollView {
             render();
         }
         void render(){
-            boolean nested=parent!=null||fromLibrary;
+            if(parent==null&&home!=null){
+                showHome(true);
+                home.list.setSelectionFromTop(position,offset);
+                return;
+            }
+            boolean nested=parent!=null||fromLibrary||returnFiles;
             back.setVisibility(nested?VISIBLE:GONE);
-            heading.setText(title+(names.length==0?"  ·  暂无内容":""));
+            heading.setText(title+(names.length==0?"  ·  暂无内容":subtitle.isEmpty()?"":"  ·  "+subtitle));
             actions.setAdapter(new ArrayAdapter<String>(m,android.R.layout.simple_list_item_1,names){
                 public View getView(int pos,View recycled,ViewGroup parent){
                     LinearLayout row=(LinearLayout)recycled;
@@ -129,7 +150,7 @@ final class SourceStrip extends HorizontalScrollView {
             if(m.tv!=null)m.tv.update();
         }
     }
-    boolean nested(){return page!=null&&page.parent!=null;}
+    boolean nested(){return page!=null&&(page.parent!=null||page.returnFiles);}
     static TextView moreButton(Main m){
         TextView more=m.text("⋯",22,Main.MINT);
         more.setGravity(Gravity.CENTER);more.setFocusable(false);
@@ -144,11 +165,33 @@ final class SourceStrip extends HorizontalScrollView {
             files();m.shelf.menu();return true;
         }
         if(!nested())return false;
-        page.network.cancel();page=page.parent;
+        Page previous=page;
+        previous.network.cancel();
         if(m.tv!=null)m.tv.reset();
-        page.render();
-        if(m.tv!=null)actions.requestFocus();
+        if(previous.returnFiles)files();
+        else{
+            page=previous.parent;
+            if(page.names!=null||page.parent==null&&home!=null)page.render();
+            else if(!page.id.isEmpty())open(page.id);
+            else files();
+        }
+        if(previous.returnShelf)m.shelf.resumePage();
+        else if(m.tv!=null)list().requestFocus();
+        if(previous.returnPlayer)m.expand(true);
         return true;
+    }
+    Page detail(String id,String title){
+        boolean shelf=m.shelf.browsing(),player=m.libraryPanel.getVisibility()!=VISIBLE;
+        if(shelf)m.shelf.suspendPage();
+        if(player)m.expand(false);
+        if(page==null){
+            page=new Page(id);page.title=title;page.returnFiles=true;
+            files.setVisibility(GONE);web.setVisibility(VISIBLE);
+            page.loading();refresh();
+        }else page.child(id,title);
+        page.returnShelf=shelf;page.returnPlayer=player;
+        if(!Main.PHONE)back.requestFocus();
+        return page;
     }
     Page results(String title){
         m.shelf.dismissMenu();
@@ -160,8 +203,11 @@ final class SourceStrip extends HorizontalScrollView {
         page.loading();refresh();return page;
     }
     void clearHome(){
-        if(page!=null)page.network.cancel();
-        if(home!=null){home.cancel();home.hideKeyboard();web.removeView(home);home=null;}
+        for(Page p=page;p!=null;p=p.parent)p.network.cancel();
+        if(home!=null){
+            home.cancel();home.hideKeyboard();web.removeView(home);web.removeView(home.list);home=null;
+        }
+        actions.setVisibility(VISIBLE);
         actions.setOnItemClickListener(null);
         actions.setOnItemLongClickListener(null);
         toolbar.setVisibility(VISIBLE);back.setVisibility(GONE);

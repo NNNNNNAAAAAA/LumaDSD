@@ -615,7 +615,7 @@ final class Lyrics {
             if(i==0){chooseSources(false,true);return;}
             if(i==1){
                 int sources=mask();
-                m.shelf.input("将搜索词发送至 "+LyricSources.names(sources),"歌名和歌手",q->{
+                m.shelf.input("将搜索词发送至 "+LyricSources.names(sources),"歌名和歌手",selected.title.trim(),q->{
                     if(m.song!=job||job.item!=selected){m.message("曲目已切换，请重新打开");return;}
                     int v=++version;m.message("正在搜索歌词…");
                     m.extras.execute(()->lookup(job,selected,v,sources,q,false,0));

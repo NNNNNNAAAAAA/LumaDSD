@@ -63,13 +63,15 @@ def package(tmp, name, xml, sources, resources=(), assets=()):
 
 
 def build(abi):
-    if abi in ('keys','touch','focus'):
+    if abi in ('keys','touch','focus','touch-emu'):
         with TemporaryDirectory(dir='local') as tmp:
-            tv = Path({'touch':'out/mobile64','keys':'out/tv64-debug','focus':'out/tv64-emu'}[abi])
-            arch = 'x86_64' if abi=='focus' else 'arm64-v8a'
-            xml=keys_manifest if abi!='touch' else keys_manifest.replace('net.lumadsd.keys','net.lumadsd.touch').replace('landscape','portrait')
+            tv = Path({'touch':'out/mobile64','keys':'out/tv64-debug','focus':'out/tv64-emu',
+                       'touch-emu':'out/mobile64-emu'}[abi])
+            arch = 'x86_64' if abi in ('focus','touch-emu') else 'arm64-v8a'
+            xml=keys_manifest if not abi.startswith('touch') else keys_manifest.replace('net.lumadsd.keys','net.lumadsd.touch').replace('landscape','portrait')
+            libs = Path('out/tv64-emu') if abi=='touch-emu' else tv
             extra=[]
-            if abi in ('touch','focus'):
+            if abi in ('touch','focus','touch-emu'):
                 import wave
                 silence=Path(tmp)/'retry.wav'
                 with wave.open(str(silence),'wb') as wav:
@@ -80,11 +82,11 @@ def build(abi):
                 sp.run(['ffmpeg','-nostdin','-v','error','-i',str(silence),str(backing)],check=True)
                 extra.append((backing,'assets/backing.flac'))
                 for lib in ('libffmpeg.so','libluma.so'):
-                    extra.append((tv/'pack/lib'/arch/lib,'lib/'+arch+'/'+lib))
+                    extra.append((libs/'pack/lib'/arch/lib,'lib/'+arch+'/'+lib))
             package(Path(tmp),abi,xml,
                     [tv/'Variant.java','qa/TvKeys.java',*sorted(Path('src').glob('*.java'))],[tv/'res.zip'],
                     [('assets/bridge.js','assets/bridge.js'),
-                     (tv/'pack/lib'/arch/'libsource.so','lib/'+arch+'/libsource.so'),*extra])
+                     (libs/'pack/lib'/arch/'libsource.so','lib/'+arch+'/libsource.so'),*extra])
         return
     arch = {'tv32':'armeabi-v7a','tv64':'arm64-v8a','mobile64':'arm64-v8a'}[abi]
     with TemporaryDirectory(dir='local') as tmp:
@@ -123,5 +125,5 @@ def build(abi):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('variant',choices=['tv32','tv64','mobile64','keys','touch','focus'])
+    parser.add_argument('variant',choices=['tv32','tv64','mobile64','keys','touch','focus','touch-emu'])
     build(parser.parse_args().variant)

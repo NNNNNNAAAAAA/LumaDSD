@@ -35,7 +35,7 @@ final class SourceStrip extends HorizontalScrollView {
         m.add(web,actions,-1,0,1);
     }
     boolean online(){return page!=null;}
-    ListView list(){return online()?actions:m.list;}
+    ListView list(){return online()?actions:m.servers.open()?m.servers.list:m.list;}
     boolean focusTab(){return (selected!=null?selected:tabs.getChildAt(0)).requestFocus();}
     void files(){
         clearHome();
@@ -186,7 +186,7 @@ final class SourceStrip extends HorizontalScrollView {
         v.setTextColor(focus?Main.INK:active?Main.MINT:Main.PAPER);
         v.setBackground(m.bg(focus?Main.PEACH:active?0xff234842:0xff243441,active&&!focus?Main.MINT:0));
     }
-    private void tab(String name,boolean active,Runnable click){
+    private TextView tab(String name,boolean active,Runnable click){
         if(tabs.getChildCount()>0)m.gap(tabs,7);
         TextView v=m.button(name,click);
         if(active)selected=v;
@@ -194,11 +194,13 @@ final class SourceStrip extends HorizontalScrollView {
         v.setMinWidth(m.px(62));v.setMaxWidth(m.px(Main.PHONE?150:192));
         v.setPadding(m.px(13),0,m.px(13),0);
         v.setOnFocusChangeListener((view,f)->color(v,f));color(v,false);
-        m.add(tabs,v,-2,-1,0);
+        m.add(tabs,v,-2,-1,0);return v;
     }
     void refresh(){
         if(m.catalog==null)return;
         if(page!=null&&!page.current()){files();return;}
+        Map<String,List<Catalog.Entry>> groups=m.catalog.smbFolders();
+        if(!m.servers.refresh(groups)){m.clearBrowser();return;}
         boolean focus=hasFocus();
         tabs.removeAllViews();selected=null;
         for(boolean local:new boolean[]{true,false}){
@@ -206,9 +208,15 @@ final class SourceStrip extends HorizontalScrollView {
             for(Catalog.Entry e:m.catalog.entries){
                 if(e.groupOnly()||e.local()!=local)continue;
                 found=true;
+                List<Catalog.Entry> group=groups.get(e.smbHost);
+                if(group!=null&&group.size()>1){
+                    if(group.get(0)==e)tab("SMB · "+e.smbHost,page==null&&m.servers.selected(e.smbHost),
+                        ()->m.servers.show(e.smbHost)).setMaxWidth(m.px(192));
+                    continue;
+                }
                 String name=e.shortcut()?m.catalog.owner(e).name+" / "+e.name:e.name;
                 String prefix=local?"本地":"SMB";
-                tab(name.startsWith(prefix)?name:prefix+" · "+name,page==null&&e==m.catalog.active,()->{
+                tab(name.startsWith(prefix)?name:prefix+" · "+name,page==null&&!m.servers.open()&&e==m.catalog.active,()->{
                     if(e==m.catalog.active&&m.lib!=null&&m.current!=null){files();return;}
                     m.activate(e);
                 });

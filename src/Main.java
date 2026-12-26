@@ -35,6 +35,7 @@ public class Main extends Activity {
     Catalog catalog;
     LibraryMenu libraries;
     SourceStrip sources;
+    SmbFolders servers;
     Online online;
     String queueId;
     int route;
@@ -178,10 +179,12 @@ public class Main extends Activity {
         else {add(body,libraryPanel,0,-1,1);add(body,lyrics.panel,0,-1,1);lyrics.panel.setVisibility(View.GONE);}
         add(libraryPanel,filesPanel,-1,0,1);
         LinearLayout right=line(true);right.setGravity(Gravity.TOP);
-        sources=new SourceStrip(this,filesPanel,right);
+        LinearLayout fileBody=line(true);
+        servers=new SmbFolders(this,fileBody,right);
+        sources=new SourceStrip(this,filesPanel,fileBody);
         LinearLayout nav=line(false);add(right,nav,-1,PHONE?42:36,0);
-        add(nav,button("上一级",()->{if(!atRoot())up();else sources.focusTab();}),72,PHONE?40:34,0);gap(nav,7);
-        add(nav,button("根目录",()->load("",null)),72,PHONE?40:34,0);gap(nav,10);
+        add(nav,button("上一级",this::up),72,PHONE?40:34,0);gap(nav,7);
+        add(nav,button("根目录",()->{if(!servers.up())load("",null);}),72,PHONE?40:34,0);gap(nav,10);
         folder=text("音乐库",PHONE?16:17,PAPER);folder.setTypeface(Typeface.DEFAULT_BOLD);
         folder.setEllipsize(TextUtils.TruncateAt.START);add(nav,folder,0,-1,1);
         gap(right,4);
@@ -223,8 +226,10 @@ public class Main extends Activity {
         shelf.restore();
         String home=prefs.getString("onlineHome","");
         boolean restoreHome=online.isLx(home);
-        if(catalog.active!=null)activate(catalog.active);
-        else {sources.refresh();setting.requestFocus();if(!restoreHome)connect();}
+        if(!servers.restore()){
+            if(catalog.active!=null)activate(catalog.active);
+            else {sources.refresh();setting.requestFocus();if(!restoreHome)connect();}
+        }
         if(restoreHome)sources.open(home);
     }
     void lyricSpace(boolean visible){
@@ -338,6 +343,7 @@ public class Main extends Activity {
     }
     boolean queued(Catalog.Entry item){return item!=null&&item.id.equals(queueId);}
     void showLibraryName(){
+        if(servers.open())return;
         Catalog.Entry selected=catalog.active;
         if(selected==null)return;
         stamp.setText(selected.shortcut()?catalog.owner(selected).name+" / "+selected.name:selected.name);
@@ -354,14 +360,18 @@ public class Main extends Activity {
         source.setText("");format.setText("");clock.setText("00:00 / 00:00");bar.setProgress(0);bar.setSecondaryProgress(0);
         sleeve.cover(null);syncPlayer();repaint();
     }
-    void clearBrowser(){
-        sources.files();
+    void resetFiles(){
         epoch++;loading=false;lib=null;dir="";current=null;entries.clear();rows.notifyDataSetChanged();
+    }
+    void clearBrowser(){
+        servers.leave();resetFiles();sources.files();
         expand(false);stamp.setText("音乐库");folder.setText("我的音乐库");amount.setText("选择或添加一个音乐库");
         setting.requestFocus();
     }
-    void activate(Catalog.Entry item){
+    void activate(Catalog.Entry item){activate(item,item.dir);}
+    void activate(Catalog.Entry item,String path){
         shelf.dismissMenu();
+        servers.leave();
         catalog.select(item);
         sources.files();
         try{
@@ -369,8 +379,7 @@ public class Main extends Activity {
         }catch(Exception e){
             clearBrowser();message("密码无法解密，请在管理中重新输入");return;
         }
-        dir=item.dir;
-        load(dir,null);
+        load(path,null);
     }
     void load(String requested,String select){
         if(lib==null||catalog.active==null){connect();return;}
@@ -420,6 +429,7 @@ public class Main extends Activity {
         (origin.local()?localBrowser:browser).execute(task);
     }
     void up(){
+        if(atRoot()||lib==null){if(!servers.up())sources.focusTab();return;}
         String path=dir.substring(0,dir.length()-1);int slash=path.lastIndexOf('/')+1;
         load(path.substring(0,slash),path.substring(slash)+"/");
     }
@@ -435,6 +445,7 @@ public class Main extends Activity {
         if(sources.up())return;
         if(sources.online()){sources.files();if(tv!=null)sources.focusTab();return;}
         if(!atRoot()&&lib!=null){up();return;}
+        if(servers.up())return;
         if(SystemClock.elapsedRealtime()-lastBack<2200){finish();return;}
         lastBack=SystemClock.elapsedRealtime();message("再按一次返回退出");
     }

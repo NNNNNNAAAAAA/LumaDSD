@@ -100,7 +100,8 @@ final class TvNavigation {
         if(m.playerPanel.hasFocus())return restore();
         if(m.sources.hasFocus()&&!m.sources.online())return restore();
         CollectionPage p=collection();
-        if(p==null)return !lyrics()&&m.list.hasFocus()&&m.atRoot()&&menu(null);
+        if(p==null)return !lyrics()&&!m.sources.online()&&rightList().hasFocus()&&
+            (m.servers.open()||m.atRoot()&&!m.servers.hasParent())&&menu(null);
         if(!p.atRoot())return false;
         if(p.list.hasFocus())return jumpTo(p.activeTab());
         return p.strip.hasFocus()&&menu(p);
@@ -122,7 +123,7 @@ final class TvNavigation {
             remember();moved=m.sources.focusTab();
         }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
             moved=m.setting.requestFocus();
-        }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_DOWN&&m.sources.online()){
+        }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_DOWN&&(m.sources.online()||m.servers.open())){
             moved=m.sources.home!=null?m.sources.home.platform.requestFocus():restore();
         }else if(m.sources.home!=null&&m.sources.home.platform.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
             moved=m.sources.focusTab();
@@ -168,7 +169,10 @@ final class TvNavigation {
         else if(lyrics())text=m.lyrics.list.hasFocus()?"歌词    ← 播放控制    确认键跳转    返回键回到列表":
             "歌词    ← → 选择    返回键回到列表";
         else if(m.sources.hasFocus())text="← → 选择音源    确认键切换    ↓ 浏览    ↑ 顶部菜单";
-        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"长按确认收藏    ":"")+(m.sources.nested()?"返回键上一级":m.sources.online()?"返回键回到目录":m.atRoot()?"返回键到顶部菜单":"返回键上一级    ← ↑ ↑ 顶部菜单");
+        else if(p==null&&m.servers.open()&&!m.sources.online())text="← 播放控制    → 切换音源    确认打开目录    长按确认管理    返回键到顶部菜单";
+        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"长按确认收藏    ":"")+
+            (m.sources.nested()?"返回键上一级":m.sources.online()?"返回键回到目录":!m.atRoot()?"返回键上一级    ← ↑ ↑ 顶部菜单":
+                m.servers.hasParent()?"返回键回到服务器目录":"返回键到顶部菜单");
         else if(p.strip.hasFocus()&&p.atRoot())text="曲库分类    ← → 选择    确认键切换    "+
             (shortcut!=null?"↓ 回到原位置    ":"")+"返回键到顶部菜单";
         else if(p.search.hasFocus())text="搜索    确认键输入    返回键关闭输入";

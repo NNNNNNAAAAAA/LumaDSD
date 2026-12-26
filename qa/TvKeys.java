@@ -25,9 +25,10 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean mixTest,focusTest,feedTest,routeTest;
+    private boolean mixTest,focusTest,feedTest,routeTest,smbTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        smbTest=b!=null&&"1".equals(b.getString("smb"));
         if(b!=null){routeTest="1".equals(b.getString("routes"));feedTest="1".equals(b.getString("feed"));retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
         start();
     }
@@ -1035,8 +1036,142 @@ public class TvKeys extends Instrumentation {
         log("Subscriptions OK: consent, encrypted link, bind, automatic check, defer, update, rollback, failure, disable, unsubscribe");
     }
 
+    TextView sourceTab(String label){
+        LinearLayout tabs=(LinearLayout)m.sources.getChildAt(0);
+        TextView match=null;
+        for(int i=0;i<tabs.getChildCount();i++){
+            View v=tabs.getChildAt(i);
+            if(v instanceof TextView&&label.contentEquals(((TextView)v).getText())){
+                check(match==null,"duplicate source tab "+label);match=(TextView)v;
+            }
+        }
+        check(match!=null,"missing source tab "+label);
+        return match;
+    }
+    void smbFolders()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).commit();
+        host.getSharedPreferences("sources",0).edit().clear().commit();
+        Catalog c=new Catalog(prefs);
+        String ip="192.0.2.6",tab="SMB · "+ip;
+        Catalog.Entry local=new Catalog.Entry("qa","本地音乐","local","","","","");
+        Catalog.Entry root=new Catalog.Entry("root","浏览共享",ip,"guest","","","");
+        Catalog.Entry album=new Catalog.Entry("album","无损专辑",ip+"/Music/Albums","reader","","","Disc/");
+        Catalog.Entry other=new Catalog.Entry("other","其他设备","192.0.2.60/Music","","","","");
+        Catalog.Entry pinned=new Catalog.Entry("live","演唱会",ip+":1445/Video/Live","archive","","","");
+        c.save(null,root,false);c.save(null,album,false);c.save(null,local,true);c.save(null,other,false);
+        c.addFolder(new Catalog.Entry("set","精选","","","","",""),pinned);
+        check(c.smbFolders().size()==2&&c.smbFolders().get(ip).size()==3,"group by exact host only");
+        check(new Catalog.Entry("test","","SMB://Music.EXAMPLE:445/Share","","","","").smbHost.equals("music.example")
+            &&new Catalog.Entry("tree","","content://example/path","","","","").smbHost.isEmpty(),"normalize and exclude trees");
+        String before=prefs.getString("catalog","");
+        File test=new File(host.getFilesDir(),"SmbTest");
+        File disc=new File(test,"Disc");disc.mkdirs();
+        new File(disc,"Demo.flac").createNewFile();
+        Library cached=new Library("local","","",test);
+        Song queued=new Song(album.id,"Disc/Demo.flac");
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.hasWindowFocus()&&!m.loading,"launch");
+        ui(()->{
+            sourceTab("本地音乐");sourceTab("SMB · 其他设备");
+            LinearLayout strip=(LinearLayout)m.sources.getChildAt(0);
+            int smb=0;
+            for(int i=0;i<strip.getChildCount();i++){
+                View v=strip.getChildAt(i);
+                if(v instanceof TextView&&((TextView)v).getText().toString().startsWith("SMB · "))smb++;
+            }
+            check(smb==2,"one tab per SMB host, including pins");
+            // Reuse a queued library backed by an isolated directory. No NAS or playback required.
+            m.queueId=album.id;m.queueLib=cached;m.queue.add(queued);
+            sourceTab(tab).performClick();
+        });
+        until(()->m.servers.list.getChildCount()==3,"server folders");
+        ui(()->{
+            check(m.sources.list()==m.servers.list&&m.lib==null&&m.current==null&&!m.loading,"server is offline");
+            check(sourceTab(tab).isSelected()&&!sourceTab("本地音乐").isSelected(),"one active tab");
+            check(m.shelf.source(pinned.id).address.equals(pinned.address)&&m.shelf.source(pinned.id).login.equals("archive"),
+                "independent address and credentials");
+            check(before.equals(prefs.getString("catalog","")),"grouping must not migrate entries");
+            check(((Catalog.Entry)m.servers.list.getItemAtPosition(1)).id.equals(album.id),"stable order");
+        });
+        if(!Main.PHONE){
+            row(m.servers.list,1);
+            key(KeyEvent.KEYCODE_DPAD_RIGHT);expect(m.sources,"source shortcut");
+            key(KeyEvent.KEYCODE_DPAD_DOWN);expect(m.servers.list,"folder shortcut");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+        }else tap("无损专辑");
+        until(()->m.lib==cached&&!m.loading&&m.current!=null&&m.list.getChildCount()>0,"open child");
+        ui(()->{
+            check(m.catalog.active.id.equals(album.id)&&m.dir.isEmpty()&&m.entries.contains("Disc/"),"saved root");
+            check(sourceTab(tab).isSelected(),"child keeps server selected");
+            m.choose(m.entries.indexOf("Disc/"));
+        });
+        until(()->!m.loading&&m.dir.equals("Disc/")&&m.entries.contains("Demo.flac"),"physical subfolder");
+        key(KeyEvent.KEYCODE_BACK);
+        until(()->!m.loading&&!m.servers.open()&&m.dir.isEmpty(),"physical level first");
+        key(KeyEvent.KEYCODE_BACK);
+        until(()->m.servers.open()&&m.servers.list.getChildCount()==3,"return to server");
+        if(!Main.PHONE){
+            expect(m.servers.list,"folder list");
+            ui(()->check(m.servers.list.getSelectedItemPosition()==1,"focused child"));
+            key(KeyEvent.KEYCODE_BACK);expect(m.setting,"server menu shortcut");
+            key(KeyEvent.KEYCODE_DPAD_DOWN);expect(m.servers.list,"return from menu");
+        }
+        if(Main.PHONE)tap("管理 无损专辑");
+        else{
+            ui(()->m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_CENTER)));
+            Thread.sleep(ViewConfiguration.getLongPressTimeout()+350);
+            ui(()->m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_CENTER)));
+        }
+        tap("返回");
+        until(()->m.hasWindowFocus()&&m.servers.open(),"return from management");
+        ui(()->{
+            check(m.queue.size()==1&&m.queue.get(0)==queued&&m.queueLib==cached,"kept playing queue");
+            m.connect();
+        });
+        // The management dialog keeps independent entries, even while the strip is grouped.
+        tap("SMB  /  "+album.address);
+        until(()->m.hasWindowFocus()&&m.lib==cached&&!m.loading&&!m.servers.open(),"individual source in manager");
+        tap("根目录");
+        until(()->m.servers.list.isShown()&&m.servers.list.getChildCount()==3,"return via root button");
+        ui(()->{
+            ListView list=m.servers.list;
+            list.performItemClick(list.getChildAt(1),1,1);
+            check(m.loading&&m.lib==cached,"loading child");
+            m.up();
+        });
+        m.localBrowser.submit(()->{}).get(5,TimeUnit.SECONDS);
+        ui(()->{
+            check(m.servers.open()&&m.lib==null&&m.current==null&&!m.loading,"late result ignored");
+            m.sources.results("在线结果");
+        });
+        key(KeyEvent.KEYCODE_BACK);
+        until(()->m.servers.list.isShown()&&!m.sources.online(),"back from online");
+        ui(()->m.finish());
+        until(()->m.isDestroyed(),"close at server level");
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.hasWindowFocus()&&m.servers.open()&&m.servers.list.getChildCount()==3,"restore server");
+        ui(()->{
+            check(m.lib==null&&!m.loading&&!m.sources.online(),"restore without a connection");
+            m.queueId=album.id;m.queueLib=cached;m.queue.clear();m.queue.add(queued);
+            m.catalog.remove(m.catalog.entries.stream().filter(e->e.id.equals("live")).findFirst().get());
+            m.sources.refresh();
+            check(m.servers.list.getCount()==2,"regroup after removing shortcut");
+            m.catalog.remove(m.catalog.entries.stream().filter(e->e.id.equals("root")).findFirst().get());
+            m.sources.refresh();
+            check(!m.servers.open()&&!m.servers.restore(),"collapse last row");
+            sourceTab("SMB · 无损专辑").performClick();
+        });
+        until(()->m.lib==cached&&!m.loading&&m.current!=null,"single source shortcut");
+        ui(()->check(!m.servers.hasParent()&&m.catalog.entries.size()==4&&m.queue.get(0)==queued,"independent records"));
+        log("SMB folders OK: grouped tabs, separate manager, port, pin, saved roots, queue, Back, restore, collapse");
+    }
+
     @Override public void onStart(){
         try{
+            if(smbTest){smbFolders();log("PASS");return;}
             if(routeTest){routes();log("PASS");return;}
             if(feedTest){subscriptions();log("PASS");return;}
             if(focusTest){audioFocus();log("PASS");return;}

@@ -11,7 +11,12 @@ import net.lumadsd.tv.Catalog.Entry;
 final class LibraryMenu {
     final Main ui;
     final Catalog data;
-    LibraryMenu(Main ui,Catalog data){this.ui=ui;this.data=data;}
+    private final boolean fromStrip;
+    LibraryMenu(Main ui,Catalog data){this(ui,data,false);}
+    private LibraryMenu(Main ui,Catalog data,boolean fromStrip){
+        this.ui=ui;this.data=data;this.fromStrip=fromStrip;
+    }
+    void manageFolder(Entry item){new LibraryMenu(ui,data,true).manage(item);}
     void addSmb(){edit(null);}
 
     private void show(AlertDialog dlg){
@@ -75,7 +80,7 @@ final class LibraryMenu {
         ui.add(panel,ui.text(note,13,Main.MUTED),-1,26,0);
         for(Entry item:data.entries){
             if(item.shortcut())continue;
-            tile(panel,item.name,detail(item),item==data.owner(data.active),()->{
+            tile(panel,item.name,detail(item),!ui.servers.open()&&item==data.owner(data.active),()->{
                 dlg.dismiss();
                 if(item.groupOnly()||!data.folders(item).isEmpty())folders(item);
                 else ui.activate(item);
@@ -142,6 +147,7 @@ final class LibraryMenu {
         show(dlg);
     }
     private void backToList(Entry item){
+        if(fromStrip&&ui.servers.open())return;
         if(item!=null&&item.shortcut())folders(data.owner(item));else open();
     }
     private void manage(Entry item){
@@ -152,7 +158,7 @@ final class LibraryMenu {
         info.setSingleLine(false);info.setMaxLines(3);
         ui.add(panel,info,-1,-2,0);
         option(panel,item.local()||item.groupOnly()?"重命名":"编辑名称与连接",()->{dlg.dismiss();edit(item);});
-        if(!item.groupOnly())option(panel,"打开根目录",()->{dlg.dismiss();item.dir=item.root;ui.activate(item);});
+        if(!item.groupOnly())option(panel,"打开根目录",()->{dlg.dismiss();ui.activate(item,item.root);});
         option(panel,item.shortcut()?"从库中移除目录":"移除音乐库",()->{dlg.dismiss();confirmRemoval(item);});
         show(dlg);
     }
@@ -167,7 +173,7 @@ final class LibraryMenu {
                 boolean active=removed.contains(data.active);
                 data.remove(item);
                 for(Entry entry:removed)ui.shelf.forget(entry);
-                if(active)ui.clearBrowser();
+                if(active&&!ui.servers.open())ui.clearBrowser();
                 else ui.sources.refresh();
                 removed.stream().map(e->e.address).distinct().filter(a->a.startsWith("content://"))
                     .filter(a->data.entries.stream().noneMatch(e->e.address.equals(a))).forEach(a->{
@@ -198,7 +204,7 @@ final class LibraryMenu {
         }
         if(open)ui.activate(after);
         else{
-            if(active&&connectionChanged){data.select(null);ui.clearBrowser();}
+            if(active&&connectionChanged&&!ui.servers.open()){data.select(null);ui.clearBrowser();}
             else {ui.showLibraryName();ui.sources.refresh();}
             backToList(after);
         }

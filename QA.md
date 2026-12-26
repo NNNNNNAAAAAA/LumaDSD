@@ -1,5 +1,20 @@
 # 播放回归测试
 
+## SMB 目录分组
+
+在静音 x86_64 模拟器上先执行 `.\build.ps1 -Variants tv64,mobile64 -Emulator`。以下两个独立测试包不申请网络权限，使用保留的示例地址和本地测试目录。
+
+```powershell
+python qa/build_check.py focus
+python qa/build_check.py touch-emu
+adb -s emulator-5554 install -r local/check-focus.apk
+adb -s emulator-5554 install -r local/check-touch-emu.apk
+adb -s emulator-5554 shell am instrument -w -r -e smb 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys
+adb -s emulator-5554 shell am instrument -w -r -e smb 1 net.lumadsd.touch/net.lumadsd.tv.TvKeys
+```
+
+两项均需输出 `SMB folders OK` 和 `PASS`。覆盖顶部按主机合并、管理菜单逐条直达、同主机不同端口和账号、跨库快捷目录、不同 IP、队列保留、目录回退、重新打开和只剩一个目录时直达。
+
 ## AI 智能跟唱
 
 - `python qa/test_core.py` 对比合成信号中非等间隔的起音与原模拟时间，检查慢歌、间奏、静音、临时结果撤销、文字边界及多种 PCM 格式。该样本不能代表真实歌曲的准确度。

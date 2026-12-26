@@ -3,18 +3,24 @@ package net.lumadsd.tv;
 import android.content.SharedPreferences;
 import org.json.*;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /** Main-thread library records. Passwords enter this store only in encrypted form. */
 final class Catalog {
     static final class Entry {
-        final String id,name,address,user,cipher,root;
+        final String id,name,address,user,cipher,root,smbHost;
         String parent="";
         String dir;
         Entry(String id,String name,String address,String user,String cipher,String root,String dir){
             this.id=id==null?UUID.randomUUID().toString():id;
             this.name=name;this.address=address;this.user=user;this.cipher=cipher;this.root=root;
             this.dir=dir.startsWith(root)?dir:root;
+            String server=local()||groupOnly()?"":Library.server(Library.normalize(address));
+            smbHost=Library.validServer(server)?server.split(":",2)[0].toLowerCase(Locale.ROOT):"";
         }
         Entry(JSONObject o)throws JSONException{
             this(o.getString("id"),o.getString("name"),o.getString("address"),
@@ -67,6 +73,13 @@ final class Catalog {
                 if(entry.id.equals(prefs.getString("active","")))active=entry;
             }
         }
+    }
+    // A view over saved locations. Never pool connections, credentials or index keys by host.
+    Map<String,List<Entry>> smbFolders(){
+        Map<String,List<Entry>> hosts=new LinkedHashMap<>();
+        for(Entry entry:entries)if(!entry.smbHost.isEmpty())
+            hosts.computeIfAbsent(entry.smbHost,key->new ArrayList<>()).add(entry);
+        return hosts;
     }
     void select(Entry selected){
         active=selected;persist();

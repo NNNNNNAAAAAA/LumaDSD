@@ -131,10 +131,10 @@ final class TvNavigation {
             remember();
             moved=m.play.requestFocus();
         }else if(key==KeyEvent.KEYCODE_DPAD_UP&&focus==m.play){
-            moved=m.bar.requestFocus();
-        }else if(key==KeyEvent.KEYCODE_DPAD_UP&&focus==m.bar){
+            moved=(m.standardButton.isShown()?m.standardButton:m.bar).requestFocus();
+        }else if(key==KeyEvent.KEYCODE_DPAD_UP&&(focus==m.bar||focus==m.standardButton)){
             moved=menu(p);
-        }else if(key==KeyEvent.KEYCODE_DPAD_DOWN&&focus==m.bar){
+        }else if(key==KeyEvent.KEYCODE_DPAD_DOWN&&(focus==m.bar||focus==m.standardButton)){
             moved=m.play.requestFocus();
         }else if(key==KeyEvent.KEYCODE_DPAD_RIGHT&&m.playerPanel.hasFocus()&&focus!=null&&focus!=m.bar){
             View next=focus.focusSearch(View.FOCUS_RIGHT);
@@ -163,6 +163,8 @@ final class TvNavigation {
         String destination=lyrics()?"歌词":p==null?"文件列表":p.inQueue()?"队列":"曲库";
         String text;
         if(player)text=m.bar.hasFocus()?"播放进度    ← → 调整    ↑ 顶部菜单    ↓ 播放按钮    返回键回到"+destination:
+            m.standardButton.hasFocus()?"确认仅本曲用普通音质    ↑ 顶部菜单    ↓ 重试    返回键回到"+destination:
+            m.play.hasFocus()&&m.standardButton.isShown()?"确认按原音质重试    ↑ 仅这首用普通音质    返回键回到"+destination:
             m.play.hasFocus()?"播放控制    ↑ 进度条    再按 ↑ 到顶部菜单    返回键回到"+destination:
             "播放控制    方向键选择    确认键操作    返回键回到"+destination;
         else if(header.hasFocus())text="顶部菜单    ← → 选择    确认键打开"+(shortcut!=null?"    ↓ 回到原位置":"");

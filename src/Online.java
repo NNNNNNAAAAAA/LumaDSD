@@ -276,18 +276,37 @@ final class Online {
         Library lib=Index.OFF.equals(best.id)?new Library("local","","",m.shelf.downloads):m.shelf.source(roots.get(best.id));
         return new Library.Pick(lib,best,ms);
     }
+    boolean current(WebAudio.NoLossless option,Song item){
+        return option.id.equals(item.id)&&option.path.equals(item.path)&&enabled(item.id)&&
+            option.revision.equals(prefs.getString("rev."+item.id,""));
+    }
     private final class Resolution {
         final Grant grant;
         final JSONObject data,item;
-        final String quality,original;
+        final String quality,original,path;
+        final WebAudio.NoLossless once;
         final LinkedHashSet<String> skip=new LinkedHashSet<>();
         String used="",reason="";
         boolean retried;
-        Resolution(Grant grant,JSONObject data,JSONObject item){
-            this.grant=grant;this.data=data;this.item=item;
-            quality=prefs.getString("quality."+grant.id,"");original=item.optString("source");
+        Resolution(Grant grant,JSONObject data,JSONObject item,String path,WebAudio.NoLossless once){
+            this.grant=grant;this.data=data;this.item=item;this.path=path;this.once=once;
+            quality=once!=null?once.level:prefs.getString("quality."+grant.id,"");original=item.optString("source");
             skip.addAll(health.paused(grant.revision,android.os.SystemClock.elapsedRealtime()));
             if(skip.contains(original))reason="首选平台暂缓请求";
+        }
+        String standardLevel(String platform){
+            if(!"LX".equals(data.optString("kind"))||!Arrays.asList("","flac","flac24bit").contains(quality))return "";
+            JSONObject sources=data.optJSONObject("sources");
+            JSONArray levels=sources==null?null:sources.optJSONArray(platform);
+            if(levels==null)return "";
+            boolean lossless=false;
+            String level="";
+            for(int i=0;i<levels.length();i++){
+                String q=levels.optString(i);
+                if("flac".equals(q)||"flac24bit".equals(q))lossless=true;
+                if("320k".equals(q)||"128k".equals(q)&&level.isEmpty())level=q;
+            }
+            return lossless?level:"";
         }
         String resolve(String only)throws Exception{
             grant.check();
@@ -297,6 +316,7 @@ final class Online {
             JSONObject reply=grant.call(data,args);
             JSONArray events=reply.optJSONArray("events");
             String selected="";
+            String level="";
             if(events!=null)for(int i=0;i<Math.min(4,events.length());i++){
                 JSONArray event=events.optJSONArray(i);
                 if(event==null)continue;
@@ -304,6 +324,11 @@ final class Online {
                 if(!SourceHealth.PLATFORMS.contains(platform))continue;
                 if("ok".equals(state)){selected=platform;continue;}
                 if(!Arrays.asList("denied","limited","miss","offline").contains(state))continue;
+                // A miss from a lossless-only fallback must not mask a network outage.
+                if("miss".equals(state)&&level.isEmpty()){
+                    String candidate=standardLevel(platform);
+                    if(!candidate.isEmpty()&&candidate.equals(standardLevel(original)))level=candidate;
+                }
                 skip.add(platform);
                 health.result(grant.revision,platform,state,android.os.SystemClock.elapsedRealtime());
                 if(reason.isEmpty())reason="limited".equals(state)?"首选接口限流":
@@ -313,7 +338,13 @@ final class Online {
                 case "quality":throw new WebAudio.Problem("此曲目没有所选音质，请改用自动音质");
                 case "headers":throw new WebAudio.Problem("该来源需要额外请求头，暂不支持");
                 case "unavailable":
+                    if(only.isEmpty()&&!level.isEmpty()&&grant.denied.isEmpty()){
+                        String mode="flac24bit".equals(quality)?"高解析 / 母带":"flac".equals(quality)?"普通无损":"自动";
+                        throw new WebAudio.NoLossless(mode+" · 未找到匹配的无损版本",grant.id,path,grant.revision,level);
+                    }
                     if(grant.problem!=null)throw new WebAudio.Problem(grant.problem);
+                    if("128k".equals(quality)||"320k".equals(quality))
+                        throw new WebAudio.Problem("普通音质 · "+quality+" 暂不可用");
                     throw new WebAudio.Problem(reason.isEmpty()?"音源没有返回可播放地址":reason+"，未找到匹配的备用无损");
             }
             if(!only.isEmpty()&&!only.equals(selected))throw new IOException();
@@ -337,7 +368,7 @@ final class Online {
                     if(!used.isEmpty()){
                         health.result(grant.revision,used,"ok",android.os.SystemClock.elapsedRealtime());
                         web.origin=SourceHealth.label(used);
-                        web.reason=reason;
+                        web.reason=once==null?reason:"仅本曲请求 "+once.bitrate()+(reason.isEmpty()?"":" · "+reason);
                         if(!retried)web.renewal=this::renew;
                     }
                     return web;
@@ -358,17 +389,20 @@ final class Online {
             throw new WebAudio.Problem("未找到可用的音频地址");
         }
     }
-    Library library(String id){
+    Library library(String id){return library(id,null);}
+    Library library(String id,WebAudio.NoLossless once){
         Library l=new Library("online","","",null);
-        l.preferred=(path,network)->preferred(id,path,network);
+        if(once==null)l.preferred=(path,network)->preferred(id,path,network);
         l.online=(path,network)->{
             Grant g=new Grant(id,prefs.getString(id,""),network);g.check();
+            if(once!=null&&(!once.id.equals(id)||!once.path.equals(path)||!once.revision.equals(g.revision)))
+                throw new WebAudio.Problem("音源已变化，请重新选择曲目");
             JSONObject data=read(id,""),item=read(id,path);
             if(MediaServer.supports(data.optString("kind"))){
                 MediaServer server=MediaServer.load(data);
                 return new WebAudio(MediaServer.client,server.audio(item.getString("id")),h->g.check(),network);
             }
-            if(data.has("script"))return new Resolution(g,data,item).open(network);
+            if(data.has("script"))return new Resolution(g,data,item,path,once).open(network);
             return new WebAudio(item.getString("url"),g,network);
         };
         return l;
@@ -452,6 +486,7 @@ final class Online {
         });
     }
     private void stop(String id,boolean remove){
+        m.clearStandardRetry(id);
         if(m.queue.isEmpty())return;
         Song playing=m.queue.get(m.index);
         if(id.equals(playing.id)&&m.song!=null){
@@ -694,6 +729,7 @@ final class Online {
             if(selected>=0)names.set(selected,"● "+names.get(selected));
             post(()->m.shelf.select("请求音质 · 下次播放生效",names.toArray(new String[0]),n->{
                 prefs.edit().putString("quality."+id,values.get(n)).apply();
+                m.clearStandardRetry(id);
                 m.message("已保存，实际格式见播放页");open();
             }));
         });

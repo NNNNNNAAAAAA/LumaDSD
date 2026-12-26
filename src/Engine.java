@@ -77,6 +77,7 @@ final class Engine implements Runnable {
     volatile int rate;
     String embedded="",input="",output="",transition="";
     private String error;
+    WebAudio.NoLossless standardRetry;
     private long startPosition;
     private long fileMs;
     private boolean restart;
@@ -641,6 +642,7 @@ final class Engine implements Runnable {
             if(error==null&&written==0)error="没有可解码的音频";
         }catch(LinkageError e){error="无法加载解码器，请核对安装包";}
         catch(Exception e){
+            if(e instanceof WebAudio.NoLossless)standardRetry=(WebAudio.NoLossless)e;
             error=inputLibrary().online!=null?WebAudio.failure(e,false):inputLibrary().local()?"无法打开音轨，请检查文件与目录授权":SmbIssue.of(e).message(true,false);
         }
         finally{

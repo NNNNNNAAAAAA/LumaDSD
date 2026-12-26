@@ -11,10 +11,18 @@ import java.nio.charset.StandardCharsets;
 
 /** Public HTTPS only. DNS is checked on the actual connection, including each redirect. */
 final class WebAudio implements ReadAhead.Source {
-    static final class Problem extends IOException{
+    static class Problem extends IOException{
         final int httpStatus;
         Problem(String description){this(description,0);}
         Problem(String description,int status){super(description);httpStatus=status;}
+    }
+    // Returned only after a lossless lookup fails. Nothing is written to the source preferences.
+    static final class NoLossless extends Problem {
+        final String id,path,revision,level;
+        NoLossless(String message,String id,String path,String revision,String level){
+            super(message);this.id=id;this.path=path;this.revision=revision;this.level=level;
+        }
+        String bitrate(){return level.equals("320k")?"320 kbps":"128 kbps";}
     }
     // Keep exception text, URLs, query strings and credentials out of diagnostics.
     static String failure(Exception e,boolean reading){

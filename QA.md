@@ -59,6 +59,17 @@ adb -s emulator-5554 shell am instrument -w -r -e focus 1 net.lumadsd.keys/net.l
 
 沿用上方独立测试包和静音模拟器。运行 `adb -s emulator-5554 shell am instrument -w -r -e routes 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys`，应看到 Routes OK 和 PASS。使用合成的静音 WAV 验证 CUE 时间、原队列标识、拖动、禁用曲库优先、拒绝现场版和时长不符时回退。运行 `python qa/test_core.py` 和 `python qa/test_online.py` 检查平台冷却、录音筛选和地址失效续播。
 
+## 单曲普通音质重试
+
+用上面的电视测试包或手机模拟器的 `touch-emu` 测试包运行对应命令。测试只在独立测试包内重建示例音源与队列，脚本模拟找不到版本的响应，不访问网络。
+
+```powershell
+adb -s emulator-5554 shell am instrument -w -e quality 1 net.lumadsd.keys/net.lumadsd.tv.TvKeys
+adb -s emulator-5554 shell am instrument -w -e quality 1 net.lumadsd.touch/net.lumadsd.tv.TvKeys
+```
+
+应看到 `Standard quality OK` 和 `PASS`。覆盖自动、手选无损及高解析，验证主动点选、电视焦点、普通版报错、原音质重试、同源切歌、缺少普通档、离线和源更新后旧按钮失效。
+
 ## 音源订阅
 
 在上述模拟器安装独立测试包后运行以下命令。测试会重置测试包的音源数据，使用模拟下载响应和示例脚本，无需真实共享链接。

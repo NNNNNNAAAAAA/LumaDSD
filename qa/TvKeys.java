@@ -25,9 +25,10 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest;
+    private boolean qualityTest,mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        qualityTest=b!=null&&"1".equals(b.getString("quality"));
         detailTest=b!=null&&"1".equals(b.getString("detail"));
         singTest=b!=null&&"1".equals(b.getString("sing"));
         smbTest=b!=null&&"1".equals(b.getString("smb"));
@@ -863,6 +864,69 @@ public class TvKeys extends Instrumentation {
         ui(()->{m.focusChanged(android.media.AudioManager.AUDIOFOCUS_GAIN);check(m.song==null,"no focus autoplay");});
         log("Manual resume and focus loss OK");
     }
+    void standardQuality()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences library=host.getSharedPreferences("library",0),sources=host.getSharedPreferences("sources",0);
+        library.edit().clear().putBoolean("autoCheck",false).putBoolean("online",false).commit();
+        new Catalog(library).save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        host.deleteDatabase("tracks.db");host.deleteDatabase("sources.db");
+        String id="web-quality",setting="quality."+id;
+        sources.edit().clear().putString(id,"QA").putString("kind."+id,"LX").putString("rev."+id,"r1").commit();
+        String script="lx.on('request',({source,info})=>{"+
+            "const offline=info.musicInfo.songmid==='offline';info.lumaRoute.report(source,offline?'offline':'miss');"+
+            "if(offline)info.lumaRoute.report('wy','miss');throw Error('missing')});"+
+            "lx.send('inited',{lumaRoutes:true,defaultQuality:'flac',sources:{"+
+            "tx:{actions:['musicUrl'],qualitys:['flac','flac24bit','128k']},wy:{actions:['musicUrl'],qualitys:['flac']}}})";
+        JSONObject data=PluginService.run(host,script,new JSONObject().put("op","init"),q->null).put("script",script);
+        java.util.ArrayList<Song> queue=new java.util.ArrayList<>();
+        try(android.database.sqlite.SQLiteDatabase db=host.openOrCreateDatabase("sources.db",0,null)){
+            db.execSQL("CREATE TABLE payload(source TEXT, path TEXT, data TEXT, PRIMARY KEY(source,path))");
+            String sql="INSERT INTO payload VALUES(?,?,?)";
+            db.execSQL(sql,new Object[]{id,"",data.toString()});
+            for(String name:new String[]{"夜空中的歌","第二首","仅支持无损","offline"}){
+                JSONObject item=SourceFormat.lx(queue.size()==2?"wy":"tx",new JSONObject().put("songmid",name));
+                Song song=new Song(id,SourceFormat.path(item));song.title=name;queue.add(song);
+                db.execSQL(sql,new Object[]{id,song.path,item.toString()});
+            }
+            db.setVersion(1);
+        }
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");
+        ui(()->m.play(queue,0));
+        until(()->m.song==null&&m.standardButton.isShown()&&m.standardButton.getWidth()>0,"standard option");
+        check(m.source.getText().toString().contains("自动")&&m.play.getText().equals("重试"),"wait for explicit selection");
+        check(m.format.getText().toString().contains("128 kbps")&&!sources.contains(setting),"preview bitrate");
+        Library original=m.queueLib;
+        if(!Main.PHONE){
+            ui(()->m.play.requestFocusFromTouch());
+            key(KeyEvent.KEYCODE_DPAD_UP);expect(m.standardButton,"standard quality");
+            key(KeyEvent.KEYCODE_DPAD_DOWN);expect(m.play,"retry original");
+            key(KeyEvent.KEYCODE_DPAD_UP);key(KeyEvent.KEYCODE_DPAD_CENTER);
+        }else ui(()->m.standardButton.performClick());
+        until(()->m.song==null&&!m.standardButton.isShown()&&m.source.getText().toString().contains("普通音质"),"manual standard attempt");
+        check(!m.source.getText().toString().contains("无损")&&!sources.contains(setting)&&m.queueLib==original,"no quality leak");
+        ui(()->m.play.performClick());
+        until(()->m.standardButton.isShown()&&m.source.getText().toString().contains("自动"),"original retry");
+        sources.edit().putString(setting,"flac").commit();
+        ui(()->m.step(1));
+        until(()->m.index==1&&m.standardButton.isShown()&&m.source.getText().toString().contains("普通无损"),"next song");
+        ui(()->m.standardButton.performClick());
+        until(()->m.song==null&&m.source.getText().toString().contains("普通音质"),"explicit FLAC retry");
+        check("flac".equals(sources.getString(setting,"")),"manual quality retained");
+        ui(()->m.step(1));
+        until(()->m.index==2&&m.song==null,"no standard format");
+        check(!m.standardButton.isShown(),"undeclared quality hidden");
+        ui(()->m.step(1));
+        until(()->m.index==3&&m.song==null,"offline");
+        check(!m.standardButton.isShown(),"lossless-only fallback cannot mask an outage");
+        sources.edit().putString(setting,"flac24bit").commit();
+        ui(()->m.start(0));
+        until(()->m.standardButton.isShown()&&m.source.getText().toString().contains("母带"),"high resolution");
+        sources.edit().putString("rev."+id,"r2").commit();
+        ui(()->{m.standardButton.performClick();check(m.song==null&&!m.standardButton.isShown(),"stale offer");m.clearQueue();});
+        log("Standard quality OK");
+    }
     void routes()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
@@ -1391,6 +1455,7 @@ public class TvKeys extends Instrumentation {
             if(detailTest){catalog();details();log("PASS");return;}
             if(singTest){songTiming();log("PASS");return;}
             if(smbTest){smbFolders();log("PASS");return;}
+            if(qualityTest){standardQuality();log("PASS");return;}
             if(routeTest){routes();log("PASS");return;}
             if(feedTest){subscriptions();log("PASS");return;}
             if(focusTest){audioFocus();log("PASS");return;}

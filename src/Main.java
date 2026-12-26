@@ -29,6 +29,9 @@ public class Main extends Activity {
     TextView lyricMode;
     boolean immersive;
     TextView miniTitle,miniPlay,miniDetail;
+    TextView standardButton;
+    private LinearLayout progress;
+    private WebAudio.NoLossless standardOption;
     float scale;
     SharedPreferences prefs;
     Library lib,queueLib;
@@ -143,10 +146,18 @@ public class Main extends Activity {
         add(left,title,-1,35,0);
         source=text("支持 DSF、DFF、TAK 和无损 PCM",13,MUTED);add(left,source,-1,21,0);
         format=text("原始声道  ·  自动选择输出采样率",13,MUTED);add(left,format,-1,21,0);
-        if(PHONE)add(left,lyrics.panel,-1,0,1);
+        standardButton=button("仅这首用普通音质",this::playStandard);
+        standardButton.setVisibility(View.GONE);
+        standardButton.setOnFocusChangeListener((v,f)->styleStandard(f));
+        styleStandard(false);
+        add(left,standardButton,-1,PHONE?46:32,0);
+        if(PHONE){
+            ((LinearLayout.LayoutParams)standardButton.getLayoutParams()).setMargins(0,px(5),0,px(8));
+            add(left,lyrics.panel,-1,0,1);
+        }
         format.setOnClickListener(v->Route.menu(this));title.setOnClickListener(v->shelf.current());
         gap(left,6);
-        LinearLayout progress=line(false);add(left,progress,-1,31,0);
+        progress=line(false);add(left,progress,-1,31,0);
         bar=new SeekBar(this);bar.setMax(1000);bar.setProgressTintList(ColorStateList.valueOf(PEACH));
         bar.setSecondaryProgressTintList(ColorStateList.valueOf(MINT));
         bar.setThumbTintList(ColorStateList.valueOf(PEACH));bar.setKeyProgressIncrement(30);
@@ -262,7 +273,7 @@ public class Main extends Activity {
         if(shelf.browsing())shelf.page.highlight();
         if(!PHONE)return;
         miniTitle.setText(title.getText());miniPlay.setText(play.getText());
-        miniDetail.setText(status.getText());
+        miniDetail.setText(standardOption==null?status.getText():"点此可尝试普通音质");
         if(sleeve.bitmap!=null)miniCover.setImageBitmap(sleeve.bitmap);
         else if(!queue.isEmpty())shelf.thumbs.bind(miniCover,queue.get(index),queue.get(index).title);
         else miniCover.setImageDrawable(new Thumbnails.Record("Luma"));
@@ -350,6 +361,7 @@ public class Main extends Activity {
     }
     boolean atRoot(){return catalog==null||catalog.active==null||dir.equals(catalog.active.root);}
     void clearQueue(){
+        clearStandardRetry(null);
         hdmiSlot.clear();
         cancelWarm();if(song!=null)song.cancel();
         lyrics.reset();shelf.serial.execute(()->shelf.db.queue(Collections.emptyList()));
@@ -546,7 +558,32 @@ public class Main extends Activity {
         bar.setProgress(0);bar.setSecondaryProgress(0);
         trackInfo(current.input,current.outputLabel(),null,true);
     }
-    void begin(int at,long resume,Engine prior){
+    private void styleStandard(boolean focus){
+        standardButton.setBackground(bg(focus?PEACH:0xff1e3d40,focus?0:0xff407067));
+        standardButton.setTextColor(focus?INK:MINT);
+    }
+    void clearStandardRetry(String id){
+        if(standardOption==null||id!=null&&!id.equals(standardOption.id))return;
+        standardOption=null;
+        if(standardButton.hasFocus())play.requestFocus();
+        standardButton.setVisibility(View.GONE);
+        progress.setVisibility(View.VISIBLE);
+        if(id!=null){
+            format.setText("点重试，按当前设置播放");
+            syncPlayer();
+        }
+        if(tv!=null)tv.update();
+    }
+    private void playStandard(){
+        WebAudio.NoLossless option=standardOption;
+        if(option==null||song!=null)return;
+        if(index<0||index>=queue.size()||!online.current(option,queue.get(index))){
+            clearStandardRetry(option.id);message("曲目或音源已变化，请重新选择");return;
+        }
+        if(requestPlayback())begin(index,resumeMs,null,option);
+    }
+    void begin(int at,long resume,Engine prior){begin(at,resume,prior,null);}
+    private void begin(int at,long resume,Engine prior,WebAudio.NoLossless once){
         Song selected=queue.get(at);
         if(Online.is(selected.id)&&!online.enabled(selected.id)){
             message("请先启用此音源");if(song==null)audio.abandonAudioFocusRequest(focus);return;
@@ -557,17 +594,21 @@ public class Main extends Activity {
             if(song==null)audio.abandonAudioFocusRequest(focus);
             return;
         }
+        clearStandardRetry(null);
         resumeMs=0;
         if(prior==null){
             cancelWarm();
             if(song!=null)song.cancelForSwitch();
-            song=new Engine(this,origin,selected);song.begin(null,resume);
+            // The queue always keeps the normal library, even when two songs use the same source.
+            song=new Engine(this,once==null?origin:online.library(selected.id,once),selected);song.begin(null,resume);
         }else{
             song=warm;warm=null;prior.handoff(song);
         }
         index=at;queueLib=origin;queueId=selected.id;playingFile=selected.file();playingDir=selected.dir();
         title.setText(selected.title);lyrics.reset();lyricSpace(true);
-        status.setText("读取音轨…");source.setText("正在解析 "+selected.format());format.setText("");
+        status.setText("读取音轨…");
+        source.setText(once==null?"正在解析 "+selected.format():"仅本曲尝试普通音质 · "+once.bitrate());
+        format.setText("");
         bar.setProgress(0);bar.setSecondaryProgress(0);clock.setText(time(resume)+" / --:--");
         play.setText("暂停");sleeve.cover(null);
         repaint();if(!PHONE)getWindow().addFlags(128);syncPlayer();if(prior==null)player.execute(song);
@@ -609,6 +650,7 @@ public class Main extends Activity {
         lyrics.stopAi();
         cancelWarm();
         long length=song.duration;
+        WebAudio.NoLossless option=song.standardRetry;
         resumeMs=retryAt;
         SharedPreferences.Editor save=prefs.edit().putLong("resume",retryAt);
         if(report!=null)save.putString("last",song.item.key()).putString("lastFailure",report)
@@ -630,12 +672,23 @@ public class Main extends Activity {
             bar.setProgress((int)Math.min(bar.getMax(),end*bar.getMax()/length));
         }else clock.setText(time(end)+" / --:--");
         status.setText(error==null?"播放结束":"播放失败  ·  "+time(retryAt));
-        play.setText(error==null?"播放":"重试");syncPlayer();
+        play.setText(error==null?"播放":"重试");
         if(error!=null){
-            source.setText(error);format.setText(retryAt>0?"点重试，从断点继续播放":"点重试或选择其他曲目");
-            if(!PHONE&&resumed&&!shelf.browsing())play.requestFocus();
-            message(error);
+            source.setText(error);
+            if(lyrics.lrc.lines.isEmpty())lyrics.label.setText("播放后显示歌词");
+            if(option!=null&&index>=0&&index<queue.size()&&online.current(option,queue.get(index))){
+                standardOption=option;
+                format.setText("可尝试 "+option.bitrate()+" · 不更改音源设置");
+                if(PHONE){immersive=false;lyricSpace(true);}
+                else progress.setVisibility(View.GONE);
+                standardButton.setVisibility(View.VISIBLE);
+            }else{
+                format.setText(retryAt>0?"点重试，从断点继续播放":"点重试或选择其他曲目");
+                message(error);
+            }
+            if(!PHONE&&resumed&&!shelf.browsing()){play.requestFocus();tv.update();}
         }
+        syncPlayer();
     }
     void repaint(){
         for(int i=0;i<list.getChildCount();i++)paintRow((LinearLayout)list.getChildAt(i),list.getFirstVisiblePosition()+i);

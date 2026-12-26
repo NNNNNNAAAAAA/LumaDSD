@@ -2,6 +2,8 @@ package net.lumadsd.tv;
 
 import okhttp3.*;
 import java.io.*;
+import java.util.Map;
+import java.util.TreeMap;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
@@ -43,7 +45,9 @@ final class TimingDav {
             if(r.code()!=207)throw new IOException();
         }
     }
+    private String etag;
     byte[] get(String file)throws IOException{
+        etag=null;
         try(Response r=send(request(file))){
             if(r.code()==404)return null;
             if(r.code()!=200||r.body()==null||r.body().contentLength()>TimingMap.LIMIT)throw new IOException();
@@ -54,12 +58,33 @@ final class TimingDav {
                 if(out.size()+n>TimingMap.LIMIT)throw new IOException();
                 out.write(buf,0,n);
             }
+            etag=r.header("ETag");
             return out.toByteArray();
         }
     }
     boolean create(String file,byte[] bytes)throws IOException{
+        return put(file,bytes,null);
+    }
+    // Preserve rows from other devices. Never overwrite an unversioned object.
+    void merge(TimingMap map,Map<Integer,TreeMap<Long,Integer>> rows)throws IOException{
+        for(int attempt=0;attempt<2;attempt++){
+            byte[] data=get(map.name);
+            if(data!=null){
+                Map<Integer,TreeMap<Long,Integer>> other=map.decode(data);
+                rows.putAll(other);
+                if(rows.size()==other.size())return;
+                if(etag==null||!etag.startsWith("\"")||!etag.endsWith("\""))throw new IOException();
+            }
+            if(rows.isEmpty())return;
+            byte[] combined=map.encode(rows);
+            if(combined==null)throw new IOException();
+            if(put(map.name,combined,etag))return;
+        }
+        throw new IOException();
+    }
+    private boolean put(String file,byte[] bytes,String match)throws IOException{
         if(bytes.length>TimingMap.LIMIT)throw new IOException();
-        try(Response r=send(request(file).header("If-None-Match","*").put(RequestBody.create(BINARY,bytes)))){
+        try(Response r=send(request(file).header(match==null?"If-None-Match":"If-Match",match==null?"*":match).put(RequestBody.create(BINARY,bytes)))){
             if(r.code()==412)return false;
             if(r.code()!=201&&r.code()!=204&&r.code()!=200)throw new IOException();
             return true;

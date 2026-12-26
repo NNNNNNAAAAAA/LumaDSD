@@ -11,6 +11,9 @@ import android.widget.*;
 import java.util.concurrent.*;
 import java.util.function.*;
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Random;
 import org.json.*;
 
 /** Exercises the TV view hierarchy on a private display without injecting device input. */
@@ -899,6 +902,71 @@ public class TvKeys extends Instrumentation {
         });
         log("Timing OK: opt-in, dialog, local cache and matching");
     }
+    static byte[] signal(int rate){
+        ByteBuffer data=ByteBuffer.allocate(rate*4*2).order(ByteOrder.LITTLE_ENDIAN);
+        Random random=new Random(14);
+        double[] starts={.4,.74,1.42,1.69,2.38,2.83};
+        int[] pitch={255,190,302,215,258,198};
+        for(int i=0;i<rate*4;i++){
+            double t=i/(double)rate;
+            double v=.015*Math.sin(t*2*Math.PI*145)+.005*random.nextGaussian();
+            for(int j=0;j<starts.length;j++){
+                double dt=t-starts[j],len=j+1<starts.length?starts[j+1]-starts[j]-.07:.3;
+                if(dt<0||dt>len)continue;
+                double x=2*Math.PI*pitch[j]*dt;
+                v+=.2*Math.min(1,Math.min(dt/.04,(len-dt)/.04))*(Math.sin(x)+.7*Math.sin(2*x)+.3*Math.sin(5*x));
+            }
+            data.putShort((short)(v*30000));
+        }
+        return data.array();
+    }
+    void aiTiming()throws Exception{
+        String raw="[00:00.40]甲乙丙丁戊己\n[00:03.40]下一句";
+        Song item=new Song("test","sample.flac");item.title="synthetic"+System.nanoTime();item.artist="test";
+        TimingMap map=new TimingMap(item.title,item.artist,4000,0,Lrc.parse(raw),true);
+        File saved=new File(new File(m.getNoBackupFilesDir(),"timing"),map.name);
+        ui(()->{
+            Engine e=m.song=new Engine(m,new Library("","","",m.local),item);
+            e.duration=4000;
+            m.lyrics.display(e,++m.lyrics.version,raw,"fixture",0);
+            check(e.observer==null,"AI must be opt-in");
+            m.lyrics.chooseStyle();
+        });
+        tap("AI 智能跟唱（实验）");
+        until(()->m.lyrics.style()==Lyrics.AI&&m.song.observer!=null,"AI enabled");
+        Engine job=m.song;
+        byte[] source=signal(44100);
+        for(int p=0;p<source.length;p+=32768){
+            int n=Math.min(32768,source.length-p);
+            java.nio.ByteBuffer buf=java.nio.ByteBuffer.wrap(source);
+            buf.position(p+n);
+            job.observer.accept(item,buf,n,p*1000L/88200,44100,2,16);
+            check(buf.position()==p+n,"unchanged PCM cursor");
+        }
+        until(()->saved.length()>80,"inferred row saved");
+        check(map.decode(java.nio.file.Files.readAllBytes(saved.toPath())).get(0).lastEntry().getValue()==6,"complete row");
+        ui(()->m.lyrics.display(job,++m.lyrics.version,raw,"fixture",0));
+        until(()->m.lyrics.ai.status(0).equals("AI 逐字"),"AI cache reused");
+        ui(()->{
+            check(!m.lyrics.lrc.words,"estimate kept separate");
+            // Same row starts and text, but the remaining row now has an original timeline.
+            String mixed=raw.replace("下一句","<00:03.400>下<00:03.590>一<00:03.800>句<00:04.000>");
+            m.lyrics.display(job,++m.lyrics.version,mixed,"fixture",0);
+        });
+        until(()->m.lyrics.ai!=null&&m.lyrics.ai.status(0).equals("AI 逐字")&&
+            m.lyrics.lrc.lines.get(1).words&&job.observer==null,"no PCM work for a fully covered song");
+        ui(()->{
+            check(!m.lyrics.lrc.lines.get(0).words,"original and AI rows remain distinct");
+            m.lyrics.chooseStyle();
+        });
+        tap("精准同步");
+        until(()->job.observer==null&&m.lyrics.ai==null,"AI detached");
+        ui(()->{
+            m.prefs.edit().remove("lyricStyle").apply();
+            m.song.cancel();m.song=null;m.lyrics.reset();
+        });
+        log("AI timing OK: opt-in, PCM, cache, original priority, idle on reuse, disable");
+    }
     void subscriptions()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
@@ -908,7 +976,7 @@ public class TvKeys extends Instrumentation {
         host.deleteDatabase("sources.db");
         m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         until(()->m.resumed&&!m.loading,"launch");
-        timingCache();
+        timingCache();aiTiming();
         String address="https://example.org/source.js?demo=1";
         String original="// @name Demo\n// @version 1.0.0\nmodule.exports={platform:'Demo',search:async()=>({data:[],isEnd:true})}";
         String revised=original.replace("1.0.0","1.1.0");

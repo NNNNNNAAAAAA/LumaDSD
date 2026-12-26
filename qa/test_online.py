@@ -151,6 +151,31 @@ final class OnlineCheck {
         dav.close();
         try{dav.get(src.name);throw new AssertionError("closed");}catch(IOException ok){}
         assert step[0]==9;
+        TimingMap ai=new TimingMap("测试","歌手",8100,0,target,true);
+        assert !ai.name.equals(src.name);
+        try{ai.decode(file);throw new AssertionError("wrong domain");}catch(IOException ok){}
+        Map<Integer,TreeMap<Long,Integer>> local=new TreeMap<>(),cloud=new TreeMap<>();
+        local.put(0,words.lines.get(0).spans);cloud.put(1,words.lines.get(1).spans);
+        int[] retries={0};
+        OkHttpClient shared=new OkHttpClient.Builder().addInterceptor(chain->{
+            Request req=chain.request();int i=retries[0]++;
+            assert req.url().encodedPath().endsWith("/"+ai.name);
+            if(i%2==1){
+                assert req.method().equals("PUT");
+                if(i==1)assert "*".equals(req.header("If-None-Match"));
+                else {
+                    assert "\"v2\"".equals(req.header("If-Match"));
+                    okio.Buffer payload=new okio.Buffer();req.body().writeTo(payload);
+                    assert ai.decode(payload.readByteArray()).size()==2;
+                }
+            }
+            return new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(new int[]{404,412,200,204}[i])
+                .header("ETag","\"v2\"").message("test").body(ResponseBody.create(null,ai.encode(cloud))).build();
+        }).build();
+        new TimingDav(shared,HttpUrl.parse("https://example.invalid/"),"test","app").merge(ai,local);
+        assert retries[0]==4&&local.size()==2;
+        System.out.println("PASS: AI cache separation and conditional cloud merge");
+
         StringBuilder text=new StringBuilder();
         for(int i=0;i<50;i++){
             int t=i*5000;

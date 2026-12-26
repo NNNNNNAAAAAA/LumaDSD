@@ -26,12 +26,13 @@ final class Lyrics {
     private int movement;
     private ValueAnimator slide;
     // Keep the stored IDs independent of the order in the picker.
-    static final int PRECISE=0,SMART=1,LINE=2;
-    private static final String[] STYLES={"精准同步","智能跟唱","整句高亮"};
-    private static final int[] ORDER={SMART,PRECISE,LINE};
+    static final int PRECISE=0,SMART=1,LINE=2,AI=3;
+    AiSinger ai;
+    private static final String[] STYLES={"精准同步","智能跟唱","整句高亮","AI 智能跟唱（实验）"};
+    private static final int[] ORDER={AI,SMART,PRECISE,LINE};
     private final Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
     int dots;
-    int style(){return Math.max(0,Math.min(2,prefs.getInt("lyricStyle",SMART)));}
+    int style(){return Math.max(0,Math.min(AI,prefs.getInt("lyricStyle",SMART)));}
     String styleName(){return STYLES[style()];}
     void chooseStyle(){
         String[] choices=new String[ORDER.length];
@@ -43,11 +44,31 @@ final class Lyrics {
         new LumaDialog(m).setTitle("歌词跟唱").setSingleChoiceItems(choices,selected,(d,i)->{
             int choice=ORDER[i];
             prefs.edit().putInt("lyricStyle",choice).apply();
+            if(choice!=mode){
+                stopAi();
+                if(choice==AI&&m.song!=null){
+                    attachAi(m.song);
+                    if(ai!=null)ai.cache.exchange(false);
+                }
+            }
             d.dismiss();rows.notifyDataSetChanged();hold=1;
             if(!lrc.lines.isEmpty())refreshLabel();
-            m.message(choice==SMART?"优先真实逐字，只有整句时间时模拟逐字":
+            m.message(choice==AI?"优先真实逐字，逐行歌词按播放分析。估算可能有偏差，已开启 WebDAV 时自动同步":
+                choice==SMART?"优先真实逐字，只有整句时间时模拟逐字":
                 choice==PRECISE?"仅使用歌词自带的逐字或整句时间":"按整句高亮，不逐字着色");
         }).setNegativeButton("取消",null).show();
+    }
+    void stopAi(){
+        if(ai!=null){ai.close();ai=null;}
+    }
+    private void attachAi(Engine job){
+        if(style()!=AI||!lrc.timed||lrc.lines.size()<2||job.cancelled)return;
+        BitSet pending=new BitSet();
+        for(int i=0;i<lrc.lines.size();i++){
+            Lrc.Line line=lrc.lines.get(i);
+            if(!line.words&&VoiceAlign.units(line.text)!=null)pending.set(i);
+        }
+        if(!pending.isEmpty())ai=new AiSinger(this,job,lrc,sync.input,pending);
     }
     void toggleCountdown(){
         prefs.edit().putBoolean("lyricCountdown",!prefs.getBoolean("lyricCountdown",true)).apply();
@@ -71,7 +92,7 @@ final class Lyrics {
             boolean active=i==current;
             ink=prefs.getInt("lyricColor",Main.PEACH);
             int mode=style();
-            sweep=active&&lrc.timed&&mode!=LINE&&(mode==SMART||line.words);
+            sweep=active&&lrc.timed&&mode!=LINE&&(mode==SMART||mode==AI||line.words);
             if(!line.text.contentEquals(getText()))setText(line.text);
             setTextSize(0,m.px(prefs.getInt("lyricSize",Main.PHONE?17:22)));
             int color=active?(sweep?0xffcad5dc:ink):Main.MUTED;
@@ -107,7 +128,7 @@ final class Lyrics {
             long now=(job==null?point:job.position()+delta+origin)+lrc.offset;
             long next=index+1<lrc.lines.size()?lrc.lines.get(index+1).at:Long.MAX_VALUE;
             Lrc.Line line=lrc.lines.get(index);
-            float edge=line.progress(now,next);
+            float edge=ai!=null&&!line.words?ai.progress(index,now,next):line.progress(now,next);
             if(job!=null&&m.resumed&&!job.paused&&!job.buffering&&edge<line.text.length()&&now<next)
                 postInvalidateOnAnimation();
             if(edge<=0)return;
@@ -175,7 +196,7 @@ final class Lyrics {
         });
     }
     void reset(){
-        stopSlide();version++;lrc=new Lrc();current=-1;dots=0;key="";origin=delta=hold=0;
+        stopAi();stopSlide();version++;lrc=new Lrc();current=-1;dots=0;key="";origin=delta=hold=0;
         label.setText("正在查找歌词…");rows.notifyDataSetChanged();
     }
     private void repaint(int line){
@@ -266,7 +287,7 @@ final class Lyrics {
         Lrc parsed=Lrc.parse(converted);
         m.post(job,()->{
             if(version!=v)return;
-            stopSlide();lrc=parsed;current=-1;dots=0;origin=base;hold=0;
+            stopAi();stopSlide();lrc=parsed;current=-1;dots=0;origin=base;hold=0;
             source=parsed.lines.isEmpty()?(raw.isEmpty()?labelText:"暂无歌词"):labelText+(parsed.timed?"":" · 纯文本");
             refreshLabel();rows.notifyDataSetChanged();
             if(!Main.PHONE&&parsed.lines.isEmpty()&&panel.getVisibility()==View.VISIBLE)m.expand(false);
@@ -274,12 +295,14 @@ final class Lyrics {
             update(job.position());
             if(current<0)list.setSelectionFromTop(0,0);
             sync.displayed(job,song,v,parsed,converted);
+            attachAi(job);refreshLabel();
         });
     }
     void refreshLabel(){
         int mode=style();
         boolean words=current<0?lrc.words:lrc.lines.get(current).words;
-        String kind=!lrc.timed?"":mode==LINE?" · 逐句":words?" · 逐字":mode==SMART?" · 模拟逐字":" · 逐句";
+        String kind=!lrc.timed?"":mode==LINE?" · 逐句":words?" · 逐字":mode==AI?
+            " · "+(ai==null?"模拟逐字":ai.status(current)):mode==SMART?" · 模拟逐字":" · 逐句";
         String text=source+kind+(delta==0?"":"  "+(delta>0?"+":"")+delta+" ms");
         if(!text.contentEquals(label.getText()))label.setText(text);
     }
@@ -489,7 +512,8 @@ final class Lyrics {
         boolean enabled=prefs.getBoolean("online",false);
         m.shelf.select("本首歌词",new String[]{enabled?"自动匹配 · "+sourceSummary():"开启自动匹配歌词",
             "查找同步歌词","手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
-            "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置","按当前播放位置校准歌词"},n->{
+            "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置","按当前播放位置校准歌词","歌词跟唱 · "+styleName()},n->{
+            if(n==9){chooseStyle();return;}
             if(n==0){chooseSources(!enabled,false);return;}
             int i=n-1;
             if(i==6){m.settings(true);return;}

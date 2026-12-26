@@ -17,7 +17,7 @@ final class TimingSync {
     private volatile int generation;
     private volatile TimingDav active;
     private String last="";
-    private String input="";
+    String input="";
     private int version;
     private Song item;
     private Lrc displayed;
@@ -94,7 +94,7 @@ final class TimingSync {
         generation++;last="";
         TimingDav dav=active;if(dav!=null)dav.close();
     }
-    void close(){cancel();serial.shutdownNow();}
+    void close(){cancel();files.shutdown();serial.shutdownNow();}
     private void report(int g,String text,boolean manual){
         m.runOnUiThread(()->{
             if(generation!=g||m.isDestroyed())return;
@@ -119,6 +119,7 @@ final class TimingSync {
             if(manual)m.message("请先播放带时间轴歌词的歌曲");return;
         }
         String cipher=(manual||auto())?m.prefs.getString(ACCOUNT,""):"";
+        boolean withAi=lyrics.ai!=null;
         String raw=input,title=song.title,artist=song.artist;
         long duration=job.duration,origin=lyrics.origin;
         serial.execute(()->{
@@ -147,7 +148,7 @@ final class TimingSync {
                     }
                     remote=dav.get(map.name);
                 }
-                if(remote==null){report(g,"暂无逐字时间轴",manual);return;}
+                if(remote==null){if(!withAi)report(g,"暂无逐字时间轴",manual);return;}
                 Map<Integer,TreeMap<Long,Integer>> rows=map.decode(remote);
                 if(g!=generation||!lyrics.valid(job,song,v))return;
                 if(data==null)save(local,remote);
@@ -157,14 +158,93 @@ final class TimingSync {
                 if(!cipher.isEmpty()&&lyrics.valid(job,song,v))report(g,"同步失败，下次播放重试",manual);
             }finally{transfer=null;active=null;}
         });
+        if(withAi)lyrics.ai.cache.exchange(manual);
     }
     private void apply(Engine job,Song song,int v,Lrc target,Map<Integer,TreeMap<Long,Integer>> rows,String label){
         m.post(job,()->{
             if(lyrics.lrc!=target||!lyrics.valid(job,song,v))return;
             if(TimingMap.apply(target,rows,lyrics.current)){
+                if(lyrics.ai!=null)lyrics.ai.originalsChanged();
                 lyrics.source+=" · "+label;lyrics.refreshLabel();
             }
         });
+    }
+    // AI estimates use a distinct filename and digest domain. Older players will
+    // never mistake them for original enhanced lyrics. File I/O is off the PCM thread.
+    private final ExecutorService files=Executors.newSingleThreadExecutor();
+    final class Analysis {
+        private final AiSinger owner;
+        private final Map<Integer,TreeMap<Long,Integer>> rows=new TreeMap<>();
+        private TimingMap map;
+        private AtomicFile file;
+        private boolean dirty;
+        private final Runnable flush=()->{if(dirty)exchange(false);};
+        Analysis(AiSinger owner,Song song,long duration,long origin,String text){
+            this.owner=owner;
+            String title=song.title,artist=song.artist;
+            files.execute(()->{
+                try{
+                    map=new TimingMap(title,artist,duration,origin,Lrc.parse(text),true);
+                    File path=new File(new File(m.getNoBackupFilesDir(),"timing"),map.name);
+                    file=new AtomicFile(path);
+                    if(path.exists()&&path.length()<=TimingMap.LIMIT){
+                        rows.putAll(map.decode(file.readFully()));
+                        owner.restore(new TreeMap<>(rows));
+                    }
+                }catch(IOException ignored){}
+            });
+        }
+        void remember(int i,TreeMap<Long,Integer> spans){
+            files.execute(()->{
+                if(map==null)return;
+                rows.put(i,spans);
+                persist();
+            });
+            if(!dirty)m.timer.postDelayed(flush,45000);
+            dirty=true;
+        }
+        private void persist(){
+            try{
+                byte[] data=map.encode(rows);
+                if(data!=null)save(file,data);
+            }catch(IOException ignored){}
+        }
+        void finish(){
+            m.timer.removeCallbacks(flush);
+            if(dirty)exchange(false);
+        }
+        void exchange(boolean manual){
+            if(!manual&&!auto())return;
+            String cipher=m.prefs.getString(ACCOUNT,"");
+            if(cipher.isEmpty())return;
+            int g=generation;
+            dirty=false;m.timer.removeCallbacks(flush);
+            files.execute(()->{
+                if(map==null||g!=generation||serial.isShutdown())return;
+                Map<Integer,TreeMap<Long,Integer>> snapshot=new TreeMap<>(rows);
+                try{serial.execute(()->{
+                    if(g!=generation)return;
+                    try{
+                        TimingDav dav=connect(new JSONObject(Library.crypt(cipher,false)),g);
+                        int before=snapshot.size();
+                        dav.merge(map,snapshot);
+                        if(g!=generation)return;
+                        if(snapshot.size()>before){
+                            files.execute(()->{
+                                if(g!=generation)return;
+                                for(Map.Entry<Integer,TreeMap<Long,Integer>> row:snapshot.entrySet())
+                                    rows.putIfAbsent(row.getKey(),row.getValue());
+                                persist();
+                                owner.restore(new TreeMap<>(rows));
+                            });
+                        }
+                        if(!snapshot.isEmpty())report(g,"AI 已同步 "+snapshot.size()+" 句",manual);
+                        else if(manual)report(g,"暂无 AI 时间轴",true);
+                    }catch(Exception e){report(g,"AI 同步失败，下次播放重试",manual);}
+                    finally{active=null;}
+                });}catch(RejectedExecutionException ignored){}
+            });
+        }
     }
     private static void save(AtomicFile file,byte[] data)throws IOException{
         FileOutputStream out=file.startWrite();

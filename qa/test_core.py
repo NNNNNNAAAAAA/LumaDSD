@@ -11,7 +11,125 @@ import java.util.*;
 import java.nio.*;
 import java.nio.charset.*;
 class CoreTest {
+    static byte[] signal(int rate){
+        ByteBuffer data=ByteBuffer.allocate(rate*4*2).order(ByteOrder.LITTLE_ENDIAN);
+        Random random=new Random(14);
+        double[] starts={.4,.74,1.42,1.69,2.38,2.83};
+        int[] pitch={255,190,302,215,258,198};
+        for(int i=0;i<rate*4;i++){
+            double t=i/(double)rate;
+            double v=.015*Math.sin(t*2*Math.PI*145)+.005*random.nextGaussian();
+            for(int j=0;j<starts.length;j++){
+                double dt=t-starts[j],len=j+1<starts.length?starts[j+1]-starts[j]-.07:.3;
+                if(dt<0||dt>len)continue;
+                double x=2*Math.PI*pitch[j]*dt;
+                v+=.2*Math.min(1,Math.min(dt/.04,(len-dt)/.04))*(Math.sin(x)+.7*Math.sin(2*x)+.3*Math.sin(5*x));
+            }
+            data.putShort((short)(v*30000));
+        }
+        return data.array();
+    }
+    static void slowLine(){
+        Lrc lrc=Lrc.parse("[offset:100]\n[00:00.50]甲乙丙丁戊己\n[00:04.55]下一句");
+        int[] starts={500,1160,1820,2480,3140,3800};
+        int[] complete={0},partial={0};
+        VoiceAlign a=new VoiceAlign(lrc,7000,0,(index,row,done)->{
+            if(index!=0)return;
+            if(done){
+                complete[0]++;
+                for(int j=0;j<starts.length;j++)assert row.get((long)starts[j])==j:row;
+            }else if(row.containsKey(2480L)){
+                partial[0]++;
+                assert row.lastKey()>3700:row;
+            }
+        });
+        for(int ms=0;ms<4500;ms+=20){
+            boolean peak=false,voice=false;
+            for(int t:starts){
+                peak|=ms==t+20;
+                voice|=ms>=t&&ms<t+550;
+            }
+            a.frame(ms,peak?.98f:0,voice?.99f:.01f);
+        }
+        assert complete[0]==1&&partial[0]>0;
+        // Steady beats without sustained voicing must never produce a reusable line.
+        a.reset();
+        for(int ms=0;ms<4500;ms+=20)a.frame(ms,ms%300==0?.99f:.01f,ms%300==0?.99f:.01f);
+        assert complete[0]==1;
+        int[] updates=new int[3];
+        VoiceAlign preview=new VoiceAlign(lrc,7000,0,new VoiceAlign.Result(){
+            public void row(int i,TreeMap<Long,Integer> row,boolean done){updates[done?1:0]++;}
+            public void discard(int i){updates[2]++;}
+        });
+        // A seek interrupts the first preview. One isolated peak in the next pass
+        // is not enough to commit a six-character line.
+        for(int end:new int[]{1600,4500}){
+            for(int ms=0;ms<end;ms+=20)preview.frame(ms,ms==1180?.99f:0,.90f);
+            preview.reset();
+        }
+        assert updates[0]>0&&updates[1]==0&&updates[2]==2:Arrays.toString(updates);
+    }
+    static void voice(){
+        slowLine();
+        int rate=44100;
+        Lrc lrc=Lrc.parse("[00:00.40]甲乙丙丁戊己\n[00:03.40]下一句");
+        List<TreeMap<Long,Integer>> rows=new ArrayList<>();
+        int[] live={0};
+        VoiceAlign a=new VoiceAlign(lrc,4000,0,(i,row,done)->{
+            if(done)rows.add(row);else live[0]++;
+        });
+        VoiceNet net=new VoiceNet(a);
+        net.reset(0);
+        ByteBuffer pcm=ByteBuffer.wrap(signal(rate)).order(ByteOrder.LITTLE_ENDIAN);
+        for(int offset=0;offset<pcm.capacity();offset+=4096){
+            pcm.limit(Math.min(pcm.capacity(),offset+4096)).position(offset);
+            net.accept(pcm,rate,2,16);
+        }
+        assert rows.size()==1&&live[0]>0:rows;
+        TreeMap<Long,Integer> spans=rows.get(0);
+        System.out.println("Synthetic attacks "+spans);
+        int[] goal={400,740,1420,1690,2380,2830};
+        long err=0,grid=0;
+        for(int j=1;j<goal.length;j++){
+            long start=-1;
+            for(Map.Entry<Long,Integer> e:spans.entrySet())if(e.getValue()==j)start=e.getKey();
+            assert start>0;
+            err+=Math.abs(start-goal[j]);
+            grid+=Math.abs(400+Math.round(j*2160./6)-goal[j]);
+        }
+        System.out.println("Mean onset error "+err/5+" ms vs "+grid/5+" ms for simulated grid");
+        assert err<grid;
+        for(int bits:new int[]{0,16,24,32}){
+            int hz=bits==0?192000:48000;
+            int width=bits==0?4:bits/8;
+            ByteBuffer mono=ByteBuffer.wrap(signal(hz)).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer mix=ByteBuffer.allocate(4*hz*width*2).order(ByteOrder.LITTLE_ENDIAN);
+            while(mono.hasRemaining()){
+                short sample=mono.getShort();
+                for(int channel=0;channel<2;channel++){
+                    if(bits==0)mix.putFloat(sample/32768f);
+                    else if(bits==32)mix.putInt(sample<<16);
+                    else{if(bits==24)mix.put((byte)0);mix.putShort(sample);}
+                }
+            }
+            rows.clear();a.reset();net.reset(0);
+            mix.flip();net.accept(mix,hz,width*2,bits);
+            assert rows.size()==1&&rows.get(0).lastEntry().getValue()==6:bits;
+            assert mix.position()==0;
+        }
+        rows.clear();a.reset();net.reset(1100);
+        net.accept(ByteBuffer.wrap(signal(rate)).order(ByteOrder.LITTLE_ENDIAN),rate,2,16);
+        assert rows.isEmpty():"partial seek";
+        rows.clear();a.reset();net.reset(0);
+        net.accept(ByteBuffer.allocate(rate*8),rate,2,16);
+        assert rows.isEmpty();
+        assert VoiceAlign.units("作词：测试")==null;
+        assert Arrays.equals(VoiceAlign.units("你好 world!\nHello"),new int[]{0,1,3,9});
+        assert VoiceAlign.units("啊")==null;
+    }
+
     public static void main(String[] args) throws Exception {
+        voice();
         SourceHealth health=new SourceHealth();
         health.result("a","tx","offline",1);
         assert health.paused("a",2).isEmpty();
@@ -254,5 +372,5 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(test, encoding='utf-8')
     dep = str(root / 'local/libs/*')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Recording', 'SourceHealth', 'TagText', 'Lrc', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Recording', 'SourceHealth', 'TagText', 'Lrc', 'VoiceNet', 'VoiceWeights', 'VoiceAlign', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

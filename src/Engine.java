@@ -68,6 +68,11 @@ final class Engine implements Runnable {
     private AudioDeviceInfo preferred;
     private boolean mixer;
     private Dop dop;
+    boolean rawOutput(){return dop!=null;}
+    interface PcmObserver {
+        void accept(Song current,ByteBuffer data,int bytes,long ms,int rate,int stride,int bits);
+    }
+    volatile PcmObserver observer;
     volatile long offset,duration;
     volatile int rate;
     String embedded="",input="",output="",transition="";
@@ -509,6 +514,11 @@ final class Engine implements Runnable {
                     resumeOutput();
                 }
                 if(n==0)Thread.sleep(5);
+                PcmObserver tap=observer;
+                if(tap!=null&&n>0&&dop==null&&!vocalCut&&backing==null){
+                    try{tap.accept(item,data,n,offset+written/stride*1000L/rate,rate,stride,pcmBits);}
+                    catch(RuntimeException ignored){observer=null;}
+                }
                 written+=n;
                 if(n>0&&!held&&(buffering||seeking)){
                     buffering=seeking=false;

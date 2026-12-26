@@ -596,6 +596,7 @@ public class Main extends Activity {
         }
     }
     void finished(String error,long retryAt,String report){
+        lyrics.stopAi();
         cancelWarm();
         long length=song.duration;
         resumeMs=retryAt;
@@ -684,7 +685,7 @@ public class Main extends Activity {
         super.onStop();
     }
     protected void onDestroy(){
-        if(lyrics!=null)lyrics.sync.close();
+        if(lyrics!=null){lyrics.stopAi();lyrics.sync.close();}
         karaoke.close();
         hdmiSlot.clear();
         if(sources!=null)sources.clearHome();

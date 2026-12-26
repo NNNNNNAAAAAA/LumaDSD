@@ -16,6 +16,9 @@ final class TimingMap {
     private final Lrc original;
 
     TimingMap(String title,String artist,long duration,long origin,Lrc lrc)throws IOException{
+        this(title,artist,duration,origin,lrc,false);
+    }
+    TimingMap(String title,String artist,long duration,long origin,Lrc lrc,boolean ai)throws IOException{
         original=lrc;
         lengths=new int[lrc.lines.size()];
         starts=new long[lengths.length];
@@ -25,6 +28,7 @@ final class TimingMap {
             public void write(byte[] b,int off,int len){}
         },hash));
         id.writeInt(MAGIC);
+        if(ai)field(id,"voice-onset-v1");
         field(id,title.trim());field(id,artist.trim());
         id.writeLong((duration+500)/1000);id.writeLong(origin);id.writeLong(lrc.offset);
         for(int i=0;i<lengths.length;i++){
@@ -37,7 +41,7 @@ final class TimingMap {
         key=hash.digest();
         StringBuilder s=new StringBuilder();
         for(byte b:key)s.append(Integer.toHexString((b&255)+256).substring(1));
-        name=s+".ltm";
+        name=(ai?"ai1-":"")+s+".ltm";
     }
     private static void field(DataOutputStream out,String s)throws IOException{
         byte[] raw=s.getBytes(StandardCharsets.UTF_8);
@@ -54,20 +58,24 @@ final class TimingMap {
     }
     byte[] encode()throws IOException{
         if(!original.words)return null;
+        return encode(null);
+    }
+    byte[] encode(Map<Integer,TreeMap<Long,Integer>> estimates)throws IOException{
         ByteArrayOutputStream buf=new ByteArrayOutputStream();
         DataOutputStream out=new DataOutputStream(buf);
         out.writeInt(MAGIC);out.write(key);
         for(int i=0;i<lengths.length;i++){
             Lrc.Line line=original.lines.get(i);
-            if(!line.words)continue;
-            if(buf.size()+4+6L*line.spans.size()+32>LIMIT)return null;
+            TreeMap<Long,Integer> spans=estimates==null?(line.words?line.spans:null):estimates.get(i);
+            if(spans==null)continue;
+            if(buf.size()+4+6L*spans.size()+32>LIMIT)return null;
             int last=-1;
-            for(Map.Entry<Long,Integer> point:line.spans.entrySet()){
+            for(Map.Entry<Long,Integer> point:spans.entrySet()){
                 if(point.getValue()<last||!valid(i,point.getKey(),point.getValue()))return null;
                 last=point.getValue();
             }
-            out.writeShort(i);out.writeShort(line.spans.size());
-            for(Map.Entry<Long,Integer> point:line.spans.entrySet()){
+            out.writeShort(i);out.writeShort(spans.size());
+            for(Map.Entry<Long,Integer> point:spans.entrySet()){
                 out.writeInt(point.getKey().intValue());out.writeShort(point.getValue());
             }
         }

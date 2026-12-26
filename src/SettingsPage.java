@@ -50,6 +50,7 @@ final class SettingsPage extends MenuPage {
             }));
         }
         link(lyrics,"歌词跟唱",m.lyrics::styleName,m.lyrics::chooseStyle);
+        link(lyrics,"AI 跟唱微调",m.lyrics::leadLabel,m.lyrics::tuneAi);
         link(lyrics,"跟唱同步 · WebDAV",m.lyrics.sync::status,m.lyrics.sync::open);
         toggle(lyrics,"三点倒计时","lyricCountdown",true,m.lyrics::toggleCountdown);
         toggle(lyrics,"在线匹配歌词","online",false,m.lyrics::toggleOnline);

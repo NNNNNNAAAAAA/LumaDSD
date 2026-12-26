@@ -251,11 +251,11 @@ public class Main extends Activity {
             if(open){lyrics.hold=1;if(!lyrics.list.requestFocus())lyrics.panel.requestFocus();}
             else if(shelf.browsing())shelf.page.focusList();
             else sources.list().requestFocus();
-            tv.update();
+            tv.update();lyrics.wake();
             return;
         }
         libraryPanel.setVisibility(open?View.GONE:View.VISIBLE);
-        playerPanel.setVisibility(open?View.VISIBLE:View.GONE);
+        playerPanel.setVisibility(open?View.VISIBLE:View.GONE);lyrics.wake();
     }
     void syncPlayer(){
         karaoke.refresh();
@@ -270,13 +270,13 @@ public class Main extends Activity {
     }
     protected void onStart(){super.onStart();stopped=false;}
     protected void onResume(){
-        super.onResume();resumed=true;updates.resume();online.foreground(true);
+        super.onResume();resumed=true;lyrics.wake();updates.resume();online.foreground(true);
         timer.postDelayed(()->{if(resumed&&hasWindowFocus())updates.check(false);},2600);
     }
-    protected void onPause(){shelf.remember();resumed=false;online.foreground(false);super.onPause();}
+    protected void onPause(){shelf.remember();resumed=false;lyrics.stopFrame();online.foreground(false);super.onPause();}
     final Runnable tick=new Runnable(){public void run(){
         if(resumed&&song!=null){
-            long at=song.position(),len=song.duration;
+            long at=song.position(),len=song.duration;lyrics.tick(at);
             clock.setText(song.reconnecting()?"重连中 · "+time(at):song.seeking&&!song.paused?
                 "定位中 · "+time(at):song.buffering&&!song.paused?"缓冲中 · "+time(at):time(at)+" / "+(len==0?"--:--":time(len)));
             if(len>0&&!bar.isPressed())bar.setProgress((int)Math.min(1000,at*1000/len));
@@ -289,7 +289,6 @@ public class Main extends Activity {
             }
         }
         if(song!=null){
-            if(resumed)lyrics.update(song.position());
             if(SystemClock.uptimeMillis()-lastSaved>5000){shelf.remember();lastSaved=SystemClock.uptimeMillis();}
         }
         timer.postDelayed(this,resumed&&song!=null?120:750);
@@ -527,7 +526,7 @@ public class Main extends Activity {
         if(song==null)return;
         if(!p&&!requestPlayback())return;
         if(p&&!PHONE)audio.abandonAudioFocusRequest(focus);
-        song.paused=p;if(p)shelf.remember();play.setText(p?"播放":"暂停");status.setText(p?"已暂停":"正在播放");
+        song.paused=p;lyrics.wake();if(p)shelf.remember();play.setText(p?"播放":"暂停");status.setText(p?"已暂停":"正在播放");
         if(!PHONE)getWindow().setFlags(p?0:128,128);syncPlayer();
     }
     void cancelWarm(){if(warm!=null)warm.cancel();warm=null;}
@@ -696,7 +695,7 @@ public class Main extends Activity {
         super.onStop();
     }
     protected void onDestroy(){
-        if(lyrics!=null){lyrics.stopAi();lyrics.sync.close();}
+        if(lyrics!=null){lyrics.stopFrame();lyrics.stopAi();lyrics.sync.close();}
         karaoke.close();
         hdmiSlot.clear();
         if(sources!=null)sources.clearHome();

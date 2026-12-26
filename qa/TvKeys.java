@@ -25,9 +25,10 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean mixTest,focusTest,feedTest,routeTest,smbTest;
+    private boolean mixTest,focusTest,feedTest,routeTest,smbTest,singTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        singTest=b!=null&&"1".equals(b.getString("sing"));
         smbTest=b!=null&&"1".equals(b.getString("smb"));
         if(b!=null){routeTest="1".equals(b.getString("routes"));feedTest="1".equals(b.getString("feed"));retryFlag=b.getString("retry");mixTest="1".equals(b.getString("mix"));focusTest="1".equals(b.getString("focus"));}
         start();
@@ -632,6 +633,10 @@ public class TvKeys extends Instrumentation {
             p.edit().remove("lyricStyle").apply();
             for(boolean television:new boolean[]{true,false}){
                 m.television=television;
+                check(m.lyrics.aiLead()==(television?0:60)&&!p.contains("aiLeadMs"),"AI display by device");
+                p.edit().putInt("aiLeadMs",0).apply();
+                check(m.lyrics.aiLead()==0,"saved zero overrides the phone default");
+                p.edit().remove("aiLeadMs").apply();
                 check(Route.preferredRoute(m)==(television?1:0),"device output");
                 check(Route.prefetch(m)==(television?2:1),"device prefetch");
                 check(Route.pcmMode(m)==(television?Route.FIXED_RATE:Route.AUTO),"PCM default");
@@ -921,6 +926,68 @@ public class TvKeys extends Instrumentation {
         }
         return data.array();
     }
+    void songTiming()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).commit();
+        host.getSharedPreferences("sources",0).edit().clear().commit();
+        new Catalog(prefs).save(null,new Catalog.Entry("qa","本地音乐","local","","","",""),true);
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.hasWindowFocus()&&m.resumed&&!m.loading,"launch");
+        // The landscape package also runs on touch-enabled emulators.
+        ui(()->m.television=!Main.PHONE);
+        timingCache();aiTiming();
+    }
+    void checkAiDisplay(Engine job,File saved)throws Exception{
+        byte[] before=java.nio.file.Files.readAllBytes(saved.toPath());
+        Lyrics v=m.lyrics;
+        int lead=Main.PHONE?60:0,expected=510+lead;
+        // Hold the normal 120 ms progress tick. A silent clock crosses the intro
+        // and then advances within a syllable using only display frame callbacks.
+        ui(()->{
+            m.timer.removeCallbacks(m.tick);
+            v.key="offset.qa";job.buffering=false;job.offset=399-lead;
+            m.expand(true);v.wake();
+            check(v.current==-1&&v.aiLead()==lead,"default AI lead");
+            job.offset=400-lead;
+        });
+        until(()->v.current==0&&v.point==400&&v.list.getChildCount()>=2,"intro without player tick");
+        ui(()->job.offset=510);
+        until(()->v.point==expected,"sweep without player tick");
+        ui(()->{job.paused=true;v.wake();job.offset=630;});
+        Thread.sleep(250);
+        ui(()->{
+            check(v.point==expected,"paused frame stayed put");
+            job.offset=510;job.paused=false;v.wake();
+        });
+        tap("歌词设置");tap("AI 跟唱微调 · "+(Main.PHONE?"提前 60 ms":"不补偿"));tap("提前 20 ms");
+        until(()->v.point==expected+20&&v.aiLead()==lead+20&&job.position()==510,"live lead");
+        tap("延后 20 ms");
+        until(()->v.point==expected&&v.aiLead()==lead,"live delay");
+        if(Main.PHONE){
+            tap("不补偿");
+            until(()->v.point==510&&v.aiLead()==0,"no compensation");
+            ui(v::tuneAi);
+        }
+        tap("延后 20 ms");
+        until(()->v.point==490&&v.aiLead()==-20,"delay after zero");
+        tap("恢复默认");
+        until(()->v.point==expected&&v.aiLead()==lead&&!m.prefs.contains("aiLeadMs"),"restore device default");
+        ui(v::settings);tap("歌词提前 0.2 秒");
+        until(()->v.point==710&&v.aiLead()==0&&v.delta==200,"manual offset wins");
+        ui(v::settings);tap("重置偏移");
+        until(()->v.point==expected&&v.aiLead()==lead&&v.delta==0,"reset manual offset");
+        check(java.util.Arrays.equals(before,java.nio.file.Files.readAllBytes(saved.toPath())),"unchanged timing cache");
+        ui(()->{m.expand(false);job.offset=780;});
+        Thread.sleep(250);
+        ui(()->{
+            check(v.point==expected,"hidden frame stayed put");
+            job.offset=0;job.buffering=true;m.expand(true);
+            m.timer.post(m.tick);
+        });
+        log("Display OK: intro, sweep, pause, live settings, manual priority, media clock, cache and hide");
+    }
     void aiTiming()throws Exception{
         String raw="[00:00.40]甲乙丙丁戊己\n[00:03.40]下一句";
         Song item=new Song("test","sample.flac");item.title="synthetic"+System.nanoTime();item.artist="test";
@@ -948,6 +1015,7 @@ public class TvKeys extends Instrumentation {
         check(map.decode(java.nio.file.Files.readAllBytes(saved.toPath())).get(0).lastEntry().getValue()==6,"complete row");
         ui(()->m.lyrics.display(job,++m.lyrics.version,raw,"fixture",0));
         until(()->m.lyrics.ai.status(0).equals("AI 逐字"),"AI cache reused");
+        if(singTest)checkAiDisplay(job,saved);
         ui(()->{
             check(!m.lyrics.lrc.words,"estimate kept separate");
             // Same row starts and text, but the remaining row now has an original timeline.
@@ -958,6 +1026,12 @@ public class TvKeys extends Instrumentation {
             m.lyrics.lrc.lines.get(1).words&&job.observer==null,"no PCM work for a fully covered song");
         ui(()->{
             check(!m.lyrics.lrc.lines.get(0).words,"original and AI rows remain distinct");
+            if(singTest){
+                m.lyrics.update(3390);
+                check(m.lyrics.current==0,"real words do not start early");
+                m.lyrics.update(3400);
+                check(m.lyrics.current==1&&m.lyrics.point==3400,"real words use exact timestamps");
+            }
             m.lyrics.chooseStyle();
         });
         tap("精准同步");
@@ -1171,6 +1245,7 @@ public class TvKeys extends Instrumentation {
 
     @Override public void onStart(){
         try{
+            if(singTest){songTiming();log("PASS");return;}
             if(smbTest){smbFolders();log("PASS");return;}
             if(routeTest){routes();log("PASS");return;}
             if(feedTest){subscriptions();log("PASS");return;}

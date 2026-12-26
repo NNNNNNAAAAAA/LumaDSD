@@ -34,10 +34,17 @@ final class Lrc {
             }
             text=sb.append(body.substring(last)).toString();
         }
+        int vocalLength(){
+            int end=text.indexOf('\n');
+            return end<0?text.length():end;
+        }
+        // Some enhanced LRCs omit the trailing timestamp of the last word.
+        long vocalEnd(){
+            return spans.lastKey()+(spans.lastEntry().getValue()<vocalLength()?500:0);
+        }
         // Fractional UTF-16 boundary. Equal character offsets preserve silent gaps.
         float progress(long pos,long nextLine){
-            int end=text.indexOf('\n');
-            if(end<0)end=text.length();
+            int end=vocalLength();
             if(!words){
                 long duration=Math.min(nextLine-at,Math.min(8000,Math.max(1200,end*360)));
                 return end*fraction(pos-at,duration);
@@ -46,7 +53,7 @@ final class Lrc {
             if(start==null)return 0;
             Map.Entry<Long,Integer> next=spans.higherEntry(pos);
             int from=start.getValue(),to=next==null?Math.max(end,from):next.getValue();
-            long until=next==null?Math.min(nextLine,start.getKey()+500):next.getKey();
+            long until=next==null?Math.min(nextLine,vocalEnd()):next.getKey();
             return from+(to-from)*fraction(pos-start.getKey(),until-start.getKey());
         }
         private static float fraction(long elapsed,long duration){
@@ -119,9 +126,7 @@ final class Lrc {
                 line.leadIn=line.at>=ready;
                 // Require five seconds of rest after an explicit end. With only
                 // line starts, allow extra time for the previous line to finish.
-                int end=line.text.indexOf('\n');
-                if(end<0)end=line.text.length();
-                ready=line.words&&line.spans.lastEntry().getValue()>=end?
+                ready=line.words&&line.spans.lastEntry().getValue()>=line.vocalLength()?
                     line.spans.lastKey()+5000:line.at+10000;
             }
         }

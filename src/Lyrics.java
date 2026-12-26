@@ -27,11 +27,91 @@ final class Lyrics {
     private ValueAnimator slide;
     // Keep the stored IDs independent of the order in the picker.
     static final int PRECISE=0,SMART=1,LINE=2,AI=3;
-    AiSinger ai;
     private static final String[] STYLES={"精准同步","智能跟唱","整句高亮","AI 智能跟唱（实验）"};
     private static final int[] ORDER={AI,SMART,PRECISE,LINE};
     private final Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
     int dots;
+    AiSinger ai;
+    private boolean frameQueued;
+    private final Runnable frame=this::onFrame;
+    private boolean running(){
+        Engine job=m.song;
+        return m.resumed&&job!=null&&!job.cancelled&&!job.paused&&!job.buffering&&!job.seeking
+            &&lrc.timed&&panel.isShown();
+    }
+    void stopFrame(){
+        if(frameQueued){list.removeCallbacks(frame);frameQueued=false;}
+    }
+    private void requestFrame(){
+        if(!frameQueued&&running()){
+            frameQueued=true;list.postOnAnimation(frame);
+        }
+    }
+    private void onFrame(){
+        frameQueued=false;
+        if(running())update(m.song.position());
+    }
+    void tick(long pos){
+        if(!frameQueued)update(pos);
+    }
+    void wake(){
+        if(!running())stopFrame();
+        if(m.resumed&&m.song!=null&&lrc.timed&&panel.isShown())update(m.song.position());
+    }
+    int aiLead(){return delta==0?configuredLead():0;}
+    private int configuredLead(){return AiDisplay.limit(prefs.getInt("aiLeadMs",AiDisplay.defaultLead(m.television)));}
+    String leadLabel(){
+        int ms=configuredLead();
+        return ms==0?"不补偿":(ms>0?"提前 ":"延后 ")+Math.abs(ms)+" ms";
+    }
+    private void retime(){
+        if(ai!=null)ai.display.setLead(aiLead());
+        wake();
+    }
+    private void setLead(int ms){
+        prefs.edit().putInt("aiLeadMs",AiDisplay.limit(ms)).apply();
+        retime();
+    }
+    void tuneAi(){tuneAi(false);}
+    private void tuneAi(boolean fromPlayer){
+        LinearLayout box=m.line(true);
+        box.setPadding(m.px(18),m.px(6),m.px(18),m.px(6));
+        TextView value=m.text(leadLabel(),22,Main.PEACH);value.setGravity(Gravity.CENTER);
+        m.add(box,value,-1,46,0);
+        LinearLayout buttons=m.line(false);m.add(box,buttons,-1,48,0);
+        m.add(buttons,m.button("延后 20 ms",()->{
+            setLead(configuredLead()-20);value.setText(leadLabel());
+        }),0,-1,1);
+        m.gap(buttons,9);
+        m.add(buttons,m.button("提前 20 ms",()->{
+            setLead(configuredLead()+20);value.setText(leadLabel());
+        }),0,-1,1);
+        m.gap(box,12);
+        String hint="人声先响就选提前，歌词先亮就选延后。只调本机 AI 估算，真实逐字和单曲偏移优先。";
+        if(delta!=0)hint+="\n本首已设偏移，重置偏移后才使用此项。";
+        TextView note=m.text(hint,14,Main.MUTED);note.setSingleLine(false);
+        m.add(box,note,-1,-2,0);
+        AlertDialog.Builder builder=new LumaDialog(m).setTitle("AI 跟唱微调").setView(box)
+            .setNeutralButton("恢复默认",(d,i)->{prefs.edit().remove("aiLeadMs").apply();retime();})
+            .setPositiveButton("完成",null);
+        if(!m.television)builder.setNegativeButton("不补偿",(d,i)->setLead(0));
+        AlertDialog dialog=builder.create();
+        // Keep the words visible while listening. The settings page uses a centered dialog.
+        dialog.show();
+        if(fromPlayer&&panel.isShown()&&lrc.timed){
+            Window w=dialog.getWindow();
+            WindowManager.LayoutParams p=w.getAttributes();
+            p.dimAmount=.12f;
+            if(Main.PHONE){
+                p.gravity=Gravity.CENTER_HORIZONTAL|(m.immersive?Gravity.BOTTOM:Gravity.TOP);
+                p.y=m.px(10);
+            }else{
+                p.gravity=Gravity.START|Gravity.CENTER_VERTICAL;
+                p.x=m.px(26);p.width=m.px(350);
+            }
+            w.setAttributes(p);
+        }
+    }
     int style(){return Math.max(0,Math.min(AI,prefs.getInt("lyricStyle",SMART)));}
     String styleName(){return STYLES[style()];}
     void chooseStyle(){
@@ -51,7 +131,7 @@ final class Lyrics {
                     if(ai!=null)ai.cache.exchange(false);
                 }
             }
-            d.dismiss();rows.notifyDataSetChanged();hold=1;
+            d.dismiss();rows.notifyDataSetChanged();hold=1;wake();
             if(!lrc.lines.isEmpty())refreshLabel();
             m.message(choice==AI?"优先真实逐字，逐行歌词按播放分析。估算可能有偏差，已开启 WebDAV 时自动同步":
                 choice==SMART?"优先真实逐字，只有整句时间时模拟逐字":
@@ -124,13 +204,14 @@ final class Lyrics {
             Layout layout=getLayout();
             if(dots>0&&index==current+1&&layout!=null)drawCountdown(canvas,layout);
             if(!sweep||index!=current||index<0||index>=lrc.lines.size()||layout==null)return;
-            Engine job=m.song;
-            long now=(job==null?point:job.position()+delta+origin)+lrc.offset;
+            // Line selection and painting use the same playback sample for this frame.
+            long now=point+lrc.offset;
             long next=index+1<lrc.lines.size()?lrc.lines.get(index+1).at:Long.MAX_VALUE;
             Lrc.Line line=lrc.lines.get(index);
             float edge=ai!=null&&!line.words?ai.progress(index,now,next):line.progress(now,next);
-            if(job!=null&&m.resumed&&!job.paused&&!job.buffering&&edge<line.text.length()&&now<next)
-                postInvalidateOnAnimation();
+            int stopAt=line.vocalLength();
+            if(line.words)stopAt=Math.max(stopAt,line.spans.lastEntry().getValue());
+            if(edge<stopAt&&now<next)requestFrame();
             if(edge<=0)return;
             sung.rewind();
             for(int n=0;n<layout.getLineCount();n++){
@@ -196,7 +277,7 @@ final class Lyrics {
         });
     }
     void reset(){
-        stopAi();stopSlide();version++;lrc=new Lrc();current=-1;dots=0;key="";origin=delta=hold=0;
+        stopFrame();stopAi();stopSlide();version++;lrc=new Lrc();current=-1;dots=0;key="";origin=delta=hold=0;
         label.setText("正在查找歌词…");rows.notifyDataSetChanged();
     }
     private void repaint(int line){
@@ -241,11 +322,19 @@ final class Lyrics {
     }
     void update(long pos){
         if(!lrc.timed||!panel.isShown())return;
-        point=pos+delta+origin;
-        int line=lrc.index(point);
+        long media=pos+delta+origin;
+        int line=ai==null?lrc.index(media):ai.display.index(media);
+        point=media+(ai==null?0:ai.display.advance(line));
+        long upcoming=media+(ai==null?0:ai.display.advance(line+1));
         int previous=current;
         boolean scroll=line!=previous;
-        int count=prefs.getBoolean("lyricCountdown",true)?lrc.countdown(line,point):0;
+        int count=prefs.getBoolean("lyricCountdown",true)?lrc.countdown(line,upcoming):0;
+        // The normal player tick is 120 ms. Wake on vsync just before a boundary,
+        // even in an intro, a pause between lines, or after the row is fully filled.
+        if(line+1<lrc.lines.size()){
+            long left=lrc.lines.get(line+1).at-upcoming-lrc.offset;
+            if(left<=200||lrc.lines.get(line+1).leadIn&&left<=3200&&left%1000<=200)requestFrame();
+        }
         if(scroll||count!=dots){
             int first=list.getFirstVisiblePosition();
             View old=list.getChildAt(previous+1-first),next=list.getChildAt(line+1-first);
@@ -287,15 +376,14 @@ final class Lyrics {
         Lrc parsed=Lrc.parse(converted);
         m.post(job,()->{
             if(version!=v)return;
-            stopAi();stopSlide();lrc=parsed;current=-1;dots=0;origin=base;hold=0;
+            stopFrame();stopAi();stopSlide();lrc=parsed;current=-1;dots=0;origin=base;hold=0;
             source=parsed.lines.isEmpty()?(raw.isEmpty()?labelText:"暂无歌词"):labelText+(parsed.timed?"":" · 纯文本");
             refreshLabel();rows.notifyDataSetChanged();
             if(!Main.PHONE&&parsed.lines.isEmpty()&&panel.getVisibility()==View.VISIBLE)m.expand(false);
             if(Main.PHONE)m.lyricSpace(!parsed.lines.isEmpty());
-            update(job.position());
-            if(current<0)list.setSelectionFromTop(0,0);
             sync.displayed(job,song,v,parsed,converted);
-            attachAi(job);refreshLabel();
+            attachAi(job);update(job.position());refreshLabel();
+            if(current<0)list.setSelectionFromTop(0,0);
         });
     }
     void refreshLabel(){
@@ -501,7 +589,7 @@ final class Lyrics {
             if(m.song!=job||job.item!=selected||shown!=lrc){m.message("曲目或歌词已切换");return;}
             delta=shown.align(i,pos,origin);
             prefs.edit().putLong(key,delta).apply();
-            hold=0;update(job.position());refreshLabel();
+            hold=0;retime();refreshLabel();
             m.message("已校准本首歌词，可在歌词设置中重置偏移");
         });
     }
@@ -510,9 +598,14 @@ final class Lyrics {
         if(job==null){m.settings(true);return;}
         Song selected=job.item;
         boolean enabled=prefs.getBoolean("online",false);
-        m.shelf.select("本首歌词",new String[]{enabled?"自动匹配 · "+sourceSummary():"开启自动匹配歌词",
+        boolean tune=style()==AI;
+        ArrayList<String> options=new ArrayList<>(Arrays.asList(enabled?"自动匹配 · "+sourceSummary():"开启自动匹配歌词",
             "查找同步歌词","手动搜索歌词","歌词提前 0.2 秒","歌词延后 0.2 秒",
-            "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置","按当前播放位置校准歌词","歌词跟唱 · "+styleName()},n->{
+            "重置偏移","清除这首的缓存并重新匹配","歌词显示与在线设置","按当前播放位置校准歌词","歌词跟唱 · "+styleName()));
+        if(tune)options.add(1,"AI 跟唱微调 · "+(delta==0?leadLabel():"本首偏移优先"));
+        m.shelf.select("本首歌词",options.toArray(new String[0]),pick->{
+            if(tune&&pick==1){tuneAi(true);return;}
+            int n=tune&&pick>1?pick-1:pick;
             if(n==9){chooseStyle();return;}
             if(n==0){chooseSources(!enabled,false);return;}
             int i=n-1;
@@ -535,7 +628,7 @@ final class Lyrics {
                 forget(prefs.edit(),id).apply();
                 load(job);return;
             }
-            delta=i==4?0:delta+(i==2?200:-200);prefs.edit().putLong(key,delta).apply();refreshLabel();
+            delta=i==4?0:delta+(i==2?200:-200);prefs.edit().putLong(key,delta).apply();retime();refreshLabel();
             m.message("歌词偏移 "+delta+" ms");
         });
     }

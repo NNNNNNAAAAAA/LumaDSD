@@ -42,7 +42,6 @@ final class VoiceAlign implements VoiceNet.Listener {
         for(int p=0;p<n;){
             int c=text.codePointAt(p);
             if(c==':'||c=='：')return null;
-            if(c==':'||c=='：')return null;
             boolean letter=Character.isLetterOrDigit(c);
             boolean group=letter&&c<0x2e80;
             if(letter&&(!group||!latin)){
@@ -75,7 +74,12 @@ final class VoiceAlign implements VoiceNet.Listener {
         if(units==null)return;
         if(ms>=until-150||count==attacks.length){finish();return;}
         attacks[count]=attack;voiced[count++]=voice;
-        if(count>=15&&count%5==0)emit(false);
+        // A strong local peak with voice after it needn't wait for the next
+        // periodic preview. Final alignment still uses the entire, unchanged line.
+        int peak=count-2;
+        boolean onset=count>=8&&attacks[peak]>=.77f&&attacks[peak]>=attacks[peak-1]&&
+            attacks[peak]>attack&&voice>=.6f;
+        if(onset||count>=10&&count%5==0)emit(false);
     }
     private void emit(boolean complete){
         int n=units.length-1;

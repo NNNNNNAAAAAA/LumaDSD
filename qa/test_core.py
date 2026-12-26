@@ -69,8 +69,56 @@ class CoreTest {
         }
         assert updates[0]>0&&updates[1]==0&&updates[2]==2:Arrays.toString(updates);
     }
+    static void responsiveKaraoke(){
+        // Move the peak across all five phases of the original 100 ms preview cycle.
+        for(int phase=0;phase<5;phase++){
+            long target=660+20*phase;
+            int[] now={0},first={-1};
+            Lrc l=Lrc.parse("[00:00.50]甲乙丙丁戊己\n[00:02.30]下一句");
+            VoiceAlign a=new VoiceAlign(l,3500,0,(index,row,done)->{
+                if(!done&&first[0]<0&&row.containsKey(target))first[0]=now[0];
+            });
+            for(int t=0;t<=1700;t+=20){
+                now[0]=t;
+                a.frame(t,t==target+20?.99f:0,t>=500?.98f:.02f);
+            }
+            assert first[0]-target==40:first[0];
+        }
+        Lrc mixed=Lrc.parse("[offset:30]\n[00:01]一二\n[00:02]<00:02>真<00:02.5>词<00:02.980>\n[00:03]三四\n[00:03.050]五六");
+        BitSet eligible=new BitSet();eligible.set(0,4);
+        AiDisplay view=new AiDisplay(mixed,eligible,60);
+        assert view.index(909)==-1&&view.index(910)==0;
+        assert view.index(1969)==0&&view.index(1970)==1&&view.advance(1)==0;
+        assert view.advance(2)==20&&view.index(2949)==1&&view.index(2950)==2;
+        assert view.advance(3)==25&&view.index(2994)==2&&view.index(2995)==3;
+        assert mixed.lines.get(0).at==1000&&mixed.index(910)==-1&&mixed.align(0,970,0)==0;
+        view.setLead(-60);
+        assert view.index(1029)==-1&&view.index(1030)==0&&view.advance(2)==-25;
+        view.setLead(0);assert view.index(969)==-1&&view.index(970)==0;
+        // An imported real timeline immediately supersedes estimates.
+        view.setLead(60);mixed.lines.get(0).words=true;assert view.index(910)==-1;
+        Lrc tail=Lrc.parse("[00:01]<00:01>真<00:01.96>词\n[00:02]三四");
+        AiDisplay limited=new AiDisplay(tail,eligible,999);
+        assert limited.advance(1)==0&&limited.index(1999)==0;
+        assert AiDisplay.limit(201)==200&&AiDisplay.limit(-201)==-200;
+        Lrc.Line fast=new Lrc.Line(0);fast.text="abcdefghij";fast.words=true;
+        fast.spans.put(0L,0);fast.spans.put(250L,10);
+        assert view.progress(0,fast,0,500)==0;
+        assert view.progress(0,fast,125,500)==5;
+        assert view.progress(0,fast,250,500)==10;
+        assert view.progress(0,fast,25,500)==1;
+        Lrc.Line revised=new Lrc.Line(0);revised.text=fast.text;revised.words=true;
+        revised.spans.put(0L,0);revised.spans.put(150L,10);
+        float before=view.progress(0,revised,45,500);
+        assert before>=1&&before<3&&before==view.progress(0,revised,45,500);
+        assert view.progress(0,revised,105,500)==7;
+        assert view.progress(0,fast,125,500)==7;
+        assert view.progress(0,fast,250,500)==10;
+        assert view.progress(1,fast,0,500)==0;
+        System.out.println("PASS: early AI preview, mixed timelines, compact lines, rapid words, revisions and rewind");
+    }
     static void voice(){
-        slowLine();
+        slowLine();responsiveKaraoke();
         int rate=44100;
         Lrc lrc=Lrc.parse("[00:00.40]甲乙丙丁戊己\n[00:03.40]下一句");
         List<TreeMap<Long,Integer>> rows=new ArrayList<>();
@@ -372,5 +420,5 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(test, encoding='utf-8')
     dep = str(root / 'local/libs/*')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Recording', 'SourceHealth', 'TagText', 'Lrc', 'VoiceNet', 'VoiceWeights', 'VoiceAlign', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Recording', 'SourceHealth', 'TagText', 'Lrc', 'VoiceNet', 'VoiceWeights', 'VoiceAlign', 'AiDisplay', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

@@ -23,9 +23,7 @@ final class AiSinger implements Engine.PcmObserver {
     private long expected=-1;
     private int previousRate;
     private volatile boolean closed;
-    private float lastEdge;
-    private int lastLine=-1;
-    private long lastTime;
+    final AiDisplay display;
     private boolean failed;
 
     AiSinger(Lyrics lyrics,Engine job,Lrc shown,String text,BitSet pending){
@@ -33,6 +31,7 @@ final class AiSinger implements Engine.PcmObserver {
         this.song=job.item;origin=lyrics.origin;
         estimates=new Lrc.Line[shown.lines.size()];
         this.pending=pending;
+        display=new AiDisplay(shown,pending,lyrics.aiLead());
         cache=lyrics.sync.new Analysis(this,song,job.duration,origin,text);
         worker.execute(()->{
             try{
@@ -110,14 +109,7 @@ final class AiSinger implements Engine.PcmObserver {
     }
     float progress(int i,long ms,long next){
         Lrc.Line estimated=estimates[i],original=shown.lines.get(i);
-        float edge=(estimated==null?original:estimated).progress(ms,next);
-        // Keep a revised partial alignment from rewinding the current highlight.
-        if(lastLine==i&&ms>=lastTime&&ms-lastTime<500){
-            float cap=lastEdge+(ms-lastTime)/75f;
-            edge=Math.max(lastEdge,Math.min(edge,cap));
-        }
-        lastTime=ms;lastLine=i;lastEdge=edge;
-        return edge;
+        return display.progress(i,estimated==null?original:estimated,ms,next);
     }
     public void accept(Song current,ByteBuffer pcm,int bytes,long ms,int rate,int stride,int bits){
         if(closed||current!=song||bytes<=0||rate<8000||stride<=0)return;

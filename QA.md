@@ -98,7 +98,7 @@ adb -s emulator-5554 shell am instrument -w -r -e feed 1 net.lumadsd.keys/net.lu
 
 ## 准备
 
-按 [README](README.md) 配置 JDK、Android SDK 和 Python。使用 Windows PowerShell 7，先构建对应架构的开发包，得到调试签名、第三方依赖和原生库。每次修改原生代码后重新构建。
+按[构建说明](GUIDE.md#构建)配置 JDK、Android SDK 和 Python。使用 Windows PowerShell 7，先构建对应架构的开发包，得到调试签名、第三方依赖和原生库。每次修改原生代码后重新构建。
 
 ```powershell
 .\build.ps1 -Variants tv32,tv64,mobile64

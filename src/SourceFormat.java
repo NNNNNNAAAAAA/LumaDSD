@@ -8,7 +8,7 @@ import org.json.*;
 
 /** Data-only playlists and the subset of LX track metadata needed for URL resolution. */
 final class SourceFormat {
-    static final int LIMIT=320*1024;
+    static final int LIMIT=SourceEnvelope.LIMIT;
     static String label(String s){
         s=s.replaceAll("[\\p{Cc}\\p{Cf}]"," ").trim();
         return s.substring(0,Math.min(s.length(),120));
@@ -18,7 +18,7 @@ final class SourceFormat {
         return m.find()?label(m.group(1)):"自定义音源";
     }
     static JSONObject parse(String s)throws Exception{
-        if(s.getBytes(StandardCharsets.UTF_8).length>LIMIT)throw new IOException();
+        if(s.getBytes(StandardCharsets.UTF_8).length>LIMIT||SourceEnvelope.locked(s))throw new IOException();
         String text=s.replaceFirst("^\\ufeff","").trim();
         if(text.isEmpty())throw new IOException();
         JSONObject data=new JSONObject();

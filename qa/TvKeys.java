@@ -25,10 +25,12 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean qualityTest,mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest;
+    private boolean qualityTest,mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest,lockedTest,batchTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         qualityTest=b!=null&&"1".equals(b.getString("quality"));
+        batchTest=b!=null&&"1".equals(b.getString("batch"));
+        lockedTest=b!=null&&"1".equals(b.getString("locked"));
         detailTest=b!=null&&"1".equals(b.getString("detail"));
         singTest=b!=null&&"1".equals(b.getString("sing"));
         smbTest=b!=null&&"1".equals(b.getString("smb"));
@@ -1144,6 +1146,222 @@ public class TvKeys extends Instrumentation {
         });
         log("AI timing OK: opt-in, PCM, cache, original priority, idle on reuse, disable");
     }
+    String sealDemo(String data,byte[] salt,byte[] key)throws Exception{
+        byte[] iv=new byte[12];new java.security.SecureRandom().nextBytes(iv);
+        javax.crypto.Cipher c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE,new javax.crypto.spec.SecretKeySpec(key,"AES"),
+            new javax.crypto.spec.GCMParameterSpec(128,iv));
+        c.updateAAD("LUMA-ENC/1:".getBytes("US-ASCII"));c.updateAAD(salt);
+        ByteArrayOutputStream out=new ByteArrayOutputStream();out.write(salt);out.write(iv);out.write(c.doFinal(data.getBytes("UTF-8")));
+        return "LUMA-ENC/1:"+java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+    EditText passwordInput() {
+        for(View root:android.view.inspector.WindowInspector.getGlobalWindowViews()){
+            View focus=root.findFocus();
+            if(focus instanceof EditText&&"音源密码".equals(String.valueOf(((EditText)focus).getHint())))return (EditText)focus;
+        }
+        return null;
+    }
+    String passwordError(EditText field){
+        LinearLayout form=(LinearLayout)field.getParent();
+        return ((TextView)form.getChildAt(form.indexOfChild(field)+1)).getText().toString();
+    }
+    void typePassword(String value,boolean previousError)throws Exception{
+        long end=SystemClock.elapsedRealtime()+18000;
+        while(SystemClock.elapsedRealtime()<end){
+            boolean[] done={false};
+            ui(()->{
+                EditText field=passwordInput();
+                if(field==null||!field.isEnabled()||previousError&&passwordError(field).isEmpty())return;
+                if(previousError)check(passwordError(field).contains("密码不正确"),"unexpected first error: "+passwordError(field));
+                check(!field.isSaveEnabled()&&field.length()==0,"no restored secret");
+                field.setText(value);done[0]=true;
+            });
+            if(done[0]){
+                tap("解锁");
+                if(previousError){
+                    boolean[] pending={true};
+                    while(SystemClock.elapsedRealtime()<end&&pending[0]){
+                        ui(()->{
+                            EditText field=passwordInput();
+                            if(field==null){pending[0]=false;return;}
+                            check(field.length()==0,"submit did not consume password");
+                            check(!field.isEnabled()||passwordError(field).isEmpty(),"unlock rejected after retry: "+passwordError(field));
+                        });
+                        if(pending[0])Thread.sleep(150);
+                    }
+                }
+                return;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("waiting for password dialog");
+    }
+    String rootPayload(String id)throws Exception{
+        try(android.database.sqlite.SQLiteDatabase db=android.database.sqlite.SQLiteDatabase.openDatabase(
+                host.getDatabasePath("sources.db").getPath(),null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+            android.database.Cursor cur=db.rawQuery("SELECT data FROM payload WHERE source=? AND path=''",new String[]{id})){
+            check(cur.moveToNext(),"saved source");
+            return cur.getString(0);
+        }
+    }
+    void protectedScript(String id,String expected)throws Exception{
+        String stored=rootPayload(id),prefix="LUMA-PRIVATE:";
+        check(stored.startsWith(prefix)&&!stored.contains("module.exports"),"no readable script in database");
+        JSONObject data=new JSONObject(Library.crypt(stored.substring(prefix.length()),false));
+        check(data.getString("script").equals(expected),"read encrypted script");
+    }
+    String protectedDemo(String body,String password)throws Exception{
+        byte[] salt=new byte[16];new java.security.SecureRandom().nextBytes(salt);
+        byte[] key=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(new javax.crypto.spec.PBEKeySpec(password.toCharArray(),salt,600000,256)).getEncoded();
+        return sealDemo(body,salt,key);
+    }
+    void inputMessage(String value,boolean paste)throws Exception{
+        ui(()->m.online.sourceInput(null,paste));
+        waitForIdleSync();
+        ui(()->{
+            for(View root:android.view.inspector.WindowInspector.getGlobalWindowViews()){
+                View focus=root.findFocus();
+                if(!(focus instanceof EditText))continue;
+                EditText text=(EditText)focus;
+                if(!String.valueOf(text.getHint()).contains(paste?"粘贴脚本":"坚果云"))continue;
+                check(!text.isSaveEnabled()&&text.getMaxLines()>1,"multiline, no saved links");
+                text.setText(value);
+                return;
+            }
+            throw new AssertionError("waiting for share text box");
+        });
+        tap("获取预览");
+    }
+    void batchSources()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences sources=host.getSharedPreferences("sources",0);
+        sources.edit().clear().commit();host.deleteDatabase("sources.db");
+        host.getSharedPreferences("library",0).edit().clear().putBoolean("autoCheck",false).commit();
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");
+        String a="https://www.jianguoyun.com/p/play-demo",b="https://1drv.ms/u/c/example/file";
+        String c="https://example.org/c.js",mirror="https://example.org/mirror.js",bad="https://example.org/bad.json";
+        String pass=java.util.UUID.randomUUID().toString(),pass2="独立 "+pass;
+        String script="// @name Demo\nmodule.exports={platform:'Demo',search:async()=>({data:[],isEnd:true})}";
+        String list="{\"name\":\"Album\",\"tracks\":[{\"title\":\"A\",\"url\":\"https://example.org/sample.mp3\"}]}";
+        java.util.Map<String,String> responses=new java.util.HashMap<>();
+        responses.put(a,protectedDemo(script,pass));responses.put(b,protectedDemo(list,pass));
+        responses.put(c,protectedDemo(script.replace("Demo","Other"),pass2));
+        responses.put(mirror,script);
+        java.util.concurrent.atomic.AtomicInteger reads=new java.util.concurrent.atomic.AtomicInteger();
+        ui(()->{
+            m.online.close();
+            m.online=new Online(m,url->{
+                reads.incrementAndGet();
+                if(!responses.containsKey(url))throw new IOException();
+                return responses.get(url);
+            });
+        });
+        String message="首个："+a+"，第二："+b+"\n第三："+c+"，"+"故障："+bad+"\n"+a+"?tracking=1 "+mirror;
+        inputMessage(message,false);
+        typePassword(pass,false);typePassword(pass2,false);
+        check(reads.get()==5,"each unique link fetched once");
+        check(sources.getAll().keySet().stream().noneMatch(Online::is),"nothing installed before batch approval");
+        tap("导入并订阅");
+        until(()->sources.getAll().keySet().stream().filter(Online::is).count()==3,"partial batch");
+        for(String name:new String[]{"Demo","Album","Other"})check(sources.getAll().containsValue(name),"source "+name);
+        String stored=sources.getAll().toString();
+        check(!stored.contains(pass)&&!stored.contains(a)&&!stored.contains(b)&&!stored.contains(c),"batch privacy");
+        for(String id:sources.getAll().keySet())if(Online.is(id)){
+            check(sources.contains("unlock."+id)&&rootPayload(id).startsWith("LUMA-PRIVATE:"),"protected batch");
+        }
+        responses.put(bad,list.replace("Album","Retry"));
+        tap("重试未完成项");tap("仅导入");
+        until(()->sources.getAll().containsValue("Retry"),"retry failed only");
+        tap("完成");
+        check(reads.get()==6,"only failed item retried");
+        check(sources.getAll().keySet().stream().filter(k->k.startsWith("feed.")).count()==3,"import-only not subscribed");
+        inputMessage(a+"\n"+b,true);
+        tap("完成");
+        check(reads.get()==6,"already subscribed links not fetched twice");
+        inputMessage(mirror+"\n"+bad,true);
+        tap("取消");
+        check(sources.getAll().keySet().stream().filter(Online::is).count()==4,"cancel kept old sources");
+        log("Batch subscriptions OK: share messages, passwords, duplicate and failed links, retry, consent, cancellation");
+    }
+    void lockedSources()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences sources=host.getSharedPreferences("sources",0);
+        sources.edit().clear().commit();host.deleteDatabase("sources.db");
+        host.getSharedPreferences("library",0).edit().clear().putBoolean("autoCheck",false).commit();
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");
+        String demo="// @name Demo\n// @version 1.0.0\n/*"+new String(new char[82*1024]).replace('\0','x')+
+            "*/\nmodule.exports={platform:'Demo',search:async()=>({data:[],isEnd:true})}";
+        String changed=demo.replace("1.0.0","1.1.0");
+        String address="https://example.org/demo.js";
+        String pass="模拟器 "+java.util.UUID.randomUUID().toString().substring(0,12);
+        byte[] salt=new byte[16];new java.security.SecureRandom().nextBytes(salt);
+        byte[] key=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(new javax.crypto.spec.PBEKeySpec(pass.toCharArray(),salt,600000,256)).getEncoded();
+        String first=sealDemo(demo,salt,key),next=sealDemo(changed,salt,key);
+        java.util.concurrent.atomic.AtomicReference<String> body=new java.util.concurrent.atomic.AtomicReference<>(first);
+        ui(()->{
+            m.online.close();
+            m.online=new Online(m,url->{check(address.equals(url),"stable URL");return body.get();});
+            m.online.importLink(null,address);
+        });
+        typePassword("incorrect",false);
+        typePassword(pass,true);
+        check(sources.getAll().keySet().stream().noneMatch(Online::is),"no import without consent");
+        tap("导入并订阅");
+        until(()->sources.getAll().containsValue("Demo"),"first source");
+        String id=sources.getAll().keySet().stream().filter(Online::is).findFirst().get();
+        String sealedKey=sources.getString("unlock."+id,"");
+        String stored=sources.getAll().toString();
+        check(!stored.contains(pass)&&!stored.contains(address)&&!stored.contains(java.util.Base64.getEncoder().encodeToString(key)),
+            "no plaintext credentials");
+        check(new SourceEnvelope(first).reopen(Library.crypt(sealedKey,false)).equals(demo),"wrapped key");
+        protectedScript(id,demo);
+        String rev=sources.getString("rev."+id,"");
+        body.set(next);
+        ui(()->m.online.checkFeed(id,true));tap("确认更新");
+        until(()->!rev.equals(sources.getString("rev."+id,"")),"updated using key");
+        check("1.1.0".equals(sources.getString("version."+id,"")),"verified version");
+        String now=sources.getString("rev."+id,"");
+        body.set(changed.replace("1.1.0","1.2.0"));
+        sources.edit().remove("checked."+id).commit();
+        ui(()->m.online.checkFeed(id,true));
+        until(()->sources.contains("checked."+id),"plaintext downgrade rejected");
+        check(now.equals(sources.getString("rev."+id,""))&&!sources.getBoolean("pending."+id,false),"no downgrade");
+        body.set(next.substring(0,50)+(next.charAt(50)=='a'?"b":"a")+next.substring(51));
+        ui(()->{m.online.foreground(true);m.online.checkFeed(id,false);});
+        until(()->sources.getBoolean("locked."+id,false),"corrupt update requires action");
+        check(now.equals(sources.getString("rev."+id,""))&&sealedKey.equals(sources.getString("unlock."+id,"")),"old source retained");
+        protectedScript(id,changed);
+        body.set(next);
+        ui(()->m.online.checkFeed(id,true));
+        until(()->!sources.contains("locked."+id),"valid file available again");
+        ui(()->m.online.feedMenu(id));tap("取消订阅并保留音源");
+        until(()->!sources.contains("feed."+id),"cancel");
+        check(!sources.contains("unlock."+id)&&sources.contains(id),"unsubscribe drops key but keeps source");
+        protectedScript(id,changed);
+        // A pre-existing plaintext subscription must be upgraded in place with no reinstallation.
+        body.set(changed);
+        ui(()->m.online.importLink(null,address));tap("导入并订阅");
+        until(()->sources.getAll().keySet().stream().anyMatch(k->k.startsWith("feed.")),"plain subscription");
+        String legacy=sources.getAll().keySet().stream().filter(k->k.startsWith("feed.")).findFirst().get().substring(5);
+        check(!id.equals(legacy)&&rootPayload(legacy).contains("module.exports"),"legacy plaintext");
+        String revision=sources.getString("rev."+legacy,"");
+        body.set(next);
+        ui(()->m.online.checkFeed(legacy,false));
+        until(()->sources.getBoolean("locked."+legacy,false),"automatic check requests manual unlock");
+        check(!sources.contains("unlock."+legacy),"no key reuse across subscriptions");
+        ui(()->m.online.feedMenu(legacy));tap("输入密码并检查更新");typePassword(pass,false);
+        until(()->sources.contains("unlock."+legacy)&&!sources.contains("locked."+legacy),"migration");
+        check(revision.equals(sources.getString("rev."+legacy,"")),"same script not restarted");
+        protectedScript(legacy,changed);
+        log("Locked subscriptions OK: consent, authentication, protected storage, update, tamper, migration, unsubscribe");
+    }
     void subscriptions()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals("net.lumadsd.keys"),"isolated test package");
@@ -1457,6 +1675,8 @@ public class TvKeys extends Instrumentation {
             if(smbTest){smbFolders();log("PASS");return;}
             if(qualityTest){standardQuality();log("PASS");return;}
             if(routeTest){routes();log("PASS");return;}
+            if(batchTest){batchSources();log("PASS");return;}
+            if(lockedTest){lockedSources();log("PASS");return;}
             if(feedTest){subscriptions();log("PASS");return;}
             if(focusTest){audioFocus();log("PASS");return;}
             if(mixTest){mixPanel();log("PASS");return;}

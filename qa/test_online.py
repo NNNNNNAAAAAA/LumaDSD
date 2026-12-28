@@ -22,11 +22,33 @@ final class OnlineCheck {
     static int downloads;
     static String redirectTo,content,mime;
     static int status;
+    static final String NUT="https://www.jianguoyun.com/p/demo-share";
+    static String landing,temporary,downloadBody;
+    static final String TEST_PAGE="var PageInfo = {\n hash:'demo-share',\n name: 'demo + 1.js',\n"+
+        "size:'4',\n isdir:false,\nisrevoked:false,\nisdeleted:false,\nisuploading:false,\nneedsPassword:false,\n"+
+        "needVerifyPhone:false,\ncanNotAccess:false,\npublisherDisabled:false,\ndownload_need_signin:false,\n"+
+        "download_is_disabled:false,\nwatermark_is_enabled:false,\n};</script>";
+    static final String DOWNLOAD="https://www.jianguoyun.com/example/file?temporary=1";
     static Response source(Request req) {
         downloads++;
         HttpUrl u=req.url();
         assert req.header("Authorization")==null&&req.header("Referer")==null;
         Response.Builder out=new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("OK");
+        if(u.host().equals("www.jianguoyun.com")){
+            String body;
+            if(u.encodedPath().startsWith("/p/")){
+                assert u.toString().equals(NUT);
+                body=landing;
+            }else if(u.encodedPath().equals("/d/ajax/fileops/pubFileLink")){
+                assert "demo-share".equals(u.queryParameter("k"))&&"demo + 1.js".equals(u.queryParameter("name"));
+                assert "false".equals(u.queryParameter("wm"))&&u.querySize()==3;
+                body=temporary;
+            }else{
+                assert u.toString().equals(DOWNLOAD);
+                body=downloadBody;
+            }
+            return out.code(status).header("Content-Type","application/octet-stream").body(ResponseBody.create(null,body)).build();
+        }
         if(u.host().equals("1drv.ms")){
             assert "1".equals(u.queryParameter("download"))&&u.queryParameterValues("download").size()==1;
             assert "keep+".equals(u.queryParameter("e"))&&u.fragment()==null;
@@ -75,6 +97,102 @@ final class OnlineCheck {
         assert ((CookieJar)ctor.newInstance()).loadForRequest(drive).isEmpty();
         assert WebAudio.client.cookieJar()==CookieJar.NO_COOKIES;
         System.out.println("PASS: OneDrive, redirect scope, HTML/login/size rejection, per-download cookie isolation");
+        nutstore();
+        envelopes();
+        linkMessages();
+    }
+    static void nutstore()throws Exception{
+        status=200;
+        landing=TEST_PAGE;
+        temporary="{\"url\":\""+DOWNLOAD+"\"}";
+        downloadBody="test";
+        assert SourceDownload.fetch(NUT+"?tracking=removed#fragment",327680).equals("test");
+        assert SourceDownload.fetch(NUT.replace("www.","")+"/",327680).equals("test");
+        for(String flag:new String[]{"isdir","isrevoked","isdeleted","isuploading","needsPassword","needVerifyPhone",
+            "canNotAccess","publisherDisabled","download_need_signin","download_is_disabled","watermark_is_enabled"}){
+            landing=TEST_PAGE.replace(flag+":false",flag+":true");
+            denied(NUT,327680,1);
+        }
+        for(String html:new String[]{"<html>login</html>",TEST_PAGE.replace("isdir:false","unknown:false"),
+            TEST_PAGE.replace("demo-share","wrong-id"),TEST_PAGE.replace("demo + 1.js","../x.js"),
+            TEST_PAGE.replace("'4'","'12345678'"),TEST_PAGE.replace("isdir:false","isdir:false,\nisdir:true") }){
+            landing=html;denied(NUT,327680,1);
+        }
+        landing=TEST_PAGE;
+        for(int code:new int[]{302,401,403,404,410,429,500}){status=code;denied(NUT,327680,1);}
+        status=200;
+        for(String target:new String[]{"http://www.jianguoyun.com/file","https://www.jianguoyun.com.example.org/file",
+            "https://127.0.0.1/file","https://www.jianguoyun.com:444/file","https://user@www.jianguoyun.com/file"}){
+            temporary="{\"url\":\""+target+"\"}";denied(NUT,327680,2);
+        }
+        temporary="{\"error\":\"access denied\"}";denied(NUT,327680,2);
+        temporary="{\"url\":\""+DOWNLOAD+"\"}";
+        downloadBody="bad";denied(NUT,327680,3);
+        downloadBody="<ht>";denied(NUT,327680,3);
+        downloadBody="next";
+        assert SourceDownload.fetch(NUT,327680).equals("next");
+        System.out.println("PASS: Nutstore anonymous single-file download, refresh, permissions, bounds and host checks");
+    }
+    static String seal(byte[] plain,char[] password,byte[] salt)throws Exception{
+        byte[] iv=new byte[12];new java.security.SecureRandom().nextBytes(iv);
+        byte[] key=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(new javax.crypto.spec.PBEKeySpec(password,salt,600000,256)).getEncoded();
+        javax.crypto.Cipher gcm=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        gcm.init(1,new javax.crypto.spec.SecretKeySpec(key,"AES"),new javax.crypto.spec.GCMParameterSpec(128,iv));
+        gcm.updateAAD("LUMA-ENC/1:".getBytes("US-ASCII"));gcm.updateAAD(salt);
+        ByteArrayOutputStream buf=new ByteArrayOutputStream();buf.write(salt);buf.write(iv);buf.write(gcm.doFinal(plain));
+        return "LUMA-ENC/1:"+Base64.getEncoder().encodeToString(buf.toByteArray());
+    }
+    static void linkMessages()throws Exception{
+        String other="https://example.org/music.js?token=sample&part=1";
+        for(boolean paste:new boolean[]{false,true}){
+            SourceLinks group=SourceLinks.extract("分类一："+NUT+"，分类二："+SHARE+"。\n"+
+                "[第三个]("+other+")  jianguoyun.com/p/demo-share/?tracking=1",paste);
+            assert group.items.size()==3&&group.duplicates==1;
+            assert SourceLinks.extract("A:"+SHARE+"\nB:"+NUT+"。",paste).items.size()==2;
+            assert SourceLinks.extract("fetch('"+NUT+"')",paste).items.isEmpty();
+            assert SourceLinks.extract(other+"!",paste).items.get(0).address.equals(other+"!");
+            assert group.items.get(0).address.equals(NUT);
+            assert group.items.get(1).address.equals(SHARE);
+            assert group.items.get(2).address.equals(other);
+            assert !group.summary().contains("token")&&!group.summary().contains("demo-share");
+            assert SourceLinks.extract("1drv.ms/u/c/example/file,"+NUT+";"+other,paste).items.size()==3;
+            assert SourceLinks.extract(NUT+"#fragment "+NUT+"?mobile=1",paste).items.size()==1;
+            assert SourceLinks.extract("http://"+NUT.substring(8)+" http://example.org/a.js https://user@example.org/q.js https://example.org:8080/a.js",paste).items.isEmpty();
+            assert SourceLinks.extract("const x='"+NUT+"';",paste).items.isEmpty();
+            assert SourceLinks.extract("// @name Example\nfetch('"+other+"')",paste).items.isEmpty();
+            assert SourceLinks.extract("#EXTM3U\n"+NUT,paste).items.isEmpty();
+            assert SourceLinks.extract("[{\"url\":\""+NUT+"\"}]",paste).items.isEmpty();
+            assert SourceLinks.extract("LUMA-ENC/1:abc123",paste).items.isEmpty();
+        }
+        assert SourceLinks.extract("https://example.org/foo.mp3\nhttps://example.org/bar.flac",true).items.isEmpty();
+        assert SourceLinks.extract("https://example.org/endpoint?name=song",false).items.size()==1;
+        StringBuilder many=new StringBuilder();
+        for(int i=1;i<=SourceLinks.MAX_LINKS;i++)many.append("https://example.org/").append(i).append(".json\n");
+        assert SourceLinks.extract(many.toString(),false).items.size()==SourceLinks.MAX_LINKS;
+        try{SourceLinks.extract(many+NUT,false);throw new AssertionError();}catch(IOException ok){}
+        System.out.println("PASS: mixed messages, deduplication, signed queries, limits, scripts and playlist isolation");
+    }
+    static void envelopes()throws Exception{
+        char[] pass="  示例口令🌿 A  ".toCharArray();
+        byte[] salt=new byte[16];new java.security.SecureRandom().nextBytes(salt);
+        String demo="// @name Demo\nmodule.exports={};";
+        String wire=seal(demo.getBytes("UTF-8"),pass,salt);
+        assert !wire.contains("Demo")&&SourceEnvelope.locked(wire)&&!SourceEnvelope.locked(demo);
+        SourceEnvelope box=new SourceEnvelope("\ufeff"+wire+"\r\n");
+        SourceEnvelope.Opened opened=box.unlock(pass);
+        assert opened.text.equals(demo);
+        try{box.unlock("not right".toCharArray());throw new AssertionError();}catch(SourceEnvelope.Problem ok){}
+        byte[] large=new byte[327680];Arrays.fill(large,(byte)'z');
+        content=seal(large,pass,salt);mime="text/plain";
+        assert new SourceEnvelope(SourceDownload.fetch("https://example.org/source.js",large.length))
+            .reopen(opened.key).length()==large.length;
+        content="x".repeat(327681);denied("https://example.org/source.js",327680,1);
+        for(String bad:new String[]{"LUMA-ENC/1:?","LUMA-ENC/2:abc",wire.substring(0,wire.length()-10),
+            wire.substring(0,20)+(wire.charAt(20)=='a'?"b":"a")+wire.substring(21)}){
+            try{new SourceEnvelope(bad).reopen(opened.key);throw new AssertionError();}catch(IOException ok){}
+        }
+        System.out.println("PASS: encrypted imports, Unicode, wrong password, damaged payload, re-use and size limits");
     }
     static Response respond(Interceptor.Chain chain)throws IOException{
         if(chain.request().header("Range")==null)return source(chain.request());
@@ -259,5 +377,5 @@ with TemporaryDirectory() as tmp:
     subprocess.run(["javac", "-encoding", "UTF-8", "--release", "11", "-cp", cp, "-d", tmp,
                     folder / "OnlineCheck.java", folder / "WebAudio.java", src / "ReadAhead.java",
                     src / "TimingDav.java",src / "TimingMap.java",src / "Lrc.java",
-                    src / "OfflineFile.java",src / "SourceDownload.java"], check=True)
+                    src / "OfflineFile.java",src / "SourceDownload.java",src / "SourceEnvelope.java",src / "SourceLinks.java"], check=True)
     subprocess.run(["java", "-ea", "-cp", cp, "net.lumadsd.tv.OnlineCheck", tmp], check=True)

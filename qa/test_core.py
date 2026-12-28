@@ -176,7 +176,78 @@ class CoreTest {
         assert VoiceAlign.units("啊")==null;
     }
 
+    static void discovery(){
+        List<Song> cue=Song.cue("nas","",List.of("disc.flac"),"REM GENRE \"Classical\"\nFILE \"disc.flac\" WAVE\n"+
+            " TRACK 01 AUDIO\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n REM GENRE Jazz\n INDEX 01 03:00:00\n"+
+            " TRACK 03 AUDIO\n INDEX 01 06:00:00");
+        assert cue.size()==3&&cue.get(0).genre.equals("Classical")&&cue.get(1).genre.equals("Jazz")&&cue.get(2).genre.equals("Classical");
+        cue.get(0).channels=6;cue.get(0).bitDepth=24;cue.get(0).sampleRate=96000;
+        ArrayList<Song> data=new ArrayList<>(cue);
+        Song local=new Song("local","粤语/夏.dsf");local.genre="Rock / 流行; Hard Rock";
+        Song online=new Song("web","token/classical/abc");online.artist="A";online.genre="搖滾";
+        Song latin=new Song("local","English/Track.tak");latin.genre="R&B";
+        Song absent=new Song("local","popular/photograph.mp3");absent.title="Jazz";
+        Song other=new Song("local","track.flac");other.genre="Unusual";
+        Song hidden=new Song("disabled","track.dff");
+        Collections.addAll(data,local,online,latin,absent,other,hidden);
+        Map<String,Integer> ids=Map.of("local",Discovery.LOCAL,"nas",Discovery.SMB,"web",Discovery.ONLINE);
+        Map<String,String[]> artists=new HashMap<>();
+        Discovery d=new Discovery(data,ids,artists);
+        assert d.size(0)==8&&d.size(1)==4&&d.size(2)==3&&d.size(3)==1;
+        assert d.group(0,Discovery.Tile.ROCK).equals(List.of(local,online));
+        assert d.group(0,Discovery.Tile.POP).equals(List.of(local));
+        assert d.group(0,Discovery.Tile.RNB).equals(List.of(latin));
+        assert d.group(0,Discovery.Tile.UNKNOWN).equals(List.of(absent));
+        assert d.group(0,Discovery.Tile.OTHER).equals(List.of(other));
+        assert d.group(0,Discovery.Tile.ENGLISH).equals(List.of(latin));
+        assert d.group(0,Discovery.Tile.CANTONESE).equals(List.of(local));
+        assert d.group(0,Discovery.Tile.DSD).equals(List.of(local));
+        assert d.group(0,Discovery.Tile.TAK).equals(List.of(latin));
+        assert d.group(0,Discovery.Tile.CLASSIC).size()==2;
+        assert d.group(0,Discovery.Tile.SURROUND).equals(List.of(cue.get(0)));
+        assert d.group(0,Discovery.Tile.HIRES).equals(List.of(cue.get(0)));
+        assert d.group(0,Discovery.Tile.CUE).equals(cue);
+        assert d.tiles(3,5,true).isEmpty()&&!d.tiles(1,0,false).contains(Discovery.Tile.PERSONAL);
+        Discovery adjusted=new Discovery(data,ids,artists,Set.of(),Map.of(local.key(),"FOLK"));
+        assert adjusted.group(0,Discovery.Tile.ROCK).equals(List.of(online));
+        assert adjusted.group(0,Discovery.Tile.FOLK).equals(List.of(local));
+        assert adjusted.group(0,Discovery.Tile.DSD).equals(List.of(local))&&adjusted.group(0,Discovery.Tile.CANTONESE).equals(List.of(local));
+        assert local.genre.equals("Rock / 流行; Hard Rock");
+        data.clear();
+        for(int i=0;i<200;i++){
+            Song s=new Song(i%2==0?"local":"nas",i+".flac");
+            s.title="选段 "+i;s.artist="歌手 "+i%40;s.album="唱片 "+i%50;s.genre=i%7==0?"Jazz":"Pop";
+            artists.put(s.artist,new String[]{s.artist});data.add(s);
+        }
+        Song dup=new Song("nas","second.flac");
+        dup.title=data.get(0).title;dup.artist=data.get(0).artist;data.add(dup);
+        d=new Discovery(data,ids,artists);
+        Discovery.Profile p=new Discovery.Profile(Set.of(data.get(7).key()),Set.of("歌手 0"),
+            new String[]{data.get(7).key()},Map.of(data.get(40).key(),-1,data.get(80).key(),3));
+        Discovery.Mix first=d.mix(0,Discovery.Tile.PERSONAL,p,7,null,"");
+        assert first.tracks.size()==30&&first.reason.size()==30;
+        assert first.tracks.get(0).artist.equals("歌手 0");
+        assert !first.tracks.contains(data.get(40))&&!first.tracks.contains(data.get(7));
+        assert first.tracks.stream().map(s->s.title).distinct().count()==30;
+        assert first.tracks.stream().map(s->s.artist).distinct().count()>=20;
+        assert first.tracks.equals(d.mix(0,Discovery.Tile.PERSONAL,p,7,null,"").tracks);
+        Discovery.Mix more=d.mix(0,Discovery.Tile.PERSONAL,p,14,first,"");
+        assert Collections.disjoint(first.tracks,more.tracks);
+        assert d.mix(1,Discovery.Tile.RANDOM,Discovery.Profile.empty(),17,null,"").tracks.stream().allMatch(s->s.id.equals("local"));
+        assert d.mix(3,Discovery.Tile.RANDOM,p,17,null,"").tracks.isEmpty();
+        Song duet=new Song("nas","duet.flac");duet.artist="歌手 0/歌手 2";duet.genre="Rock";
+        data.add(duet);artists.put(duet.artist,new String[]{"歌手 0","歌手 2"});
+        Discovery exclude=new Discovery(data,ids,artists,Set.of("歌手 0"));
+        assert exclude.excludedCount[0]==7&&exclude.size(0)==data.size()-7;
+        assert exclude.group(0,Discovery.Tile.ROCK).isEmpty();
+        assert exclude.group(0,Discovery.Tile.RANDOM).stream().anyMatch(s->s.artist.equals("歌手 2"));
+        for(Discovery.Tile tile:List.of(Discovery.Tile.PERSONAL,Discovery.Tile.RANDOM,Discovery.Tile.FRESH)){
+            for(Song s:exclude.mix(0,tile,p,39,null,"").tracks)assert !s.artist.startsWith("歌手 0");
+        }
+        System.out.println("PASS: discovery, metadata, scope, cold start, personalization, rotation and diversity");
+    }
     public static void main(String[] args) throws Exception {
+        discovery();
         voice();
         SourceHealth health=new SourceHealth();
         health.result("a","tx","offline",1);
@@ -420,5 +491,5 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(test, encoding='utf-8')
     dep = str(root / 'local/libs/*')
     subprocess.run(['javac', '-encoding', 'UTF-8', '-cp', dep, '-d', tmp, str(path),
-                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Recording', 'SourceHealth', 'TagText', 'Lrc', 'VoiceNet', 'VoiceWeights', 'VoiceAlign', 'AiDisplay', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
+                    *[str(root / 'src' / (x + '.java')) for x in ('Song', 'Discovery', 'Recording', 'SourceHealth', 'TagText', 'Lrc', 'VoiceNet', 'VoiceWeights', 'VoiceAlign', 'AiDisplay', 'LyricMatch', 'SourceFeed', 'Dop', 'CueText', 'Initials', 'Han', 'SmbIssue', 'SmbClient')]], check=True)
     subprocess.run(['java', '-ea', '-cp', tmp + os.pathsep + dep, 'net.lumadsd.tv.CoreTest'], check=True)

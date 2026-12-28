@@ -72,6 +72,10 @@ final class TvNavigation {
     private boolean restore(){
         ListView list=rightList();
         shortcut=null;
+        CollectionPage current=collection();
+        if(current!=null&&current.discovering()){
+            reset();current.discovery.focusGrid();return true;
+        }
         if(list.isShown()&&list.getCount()>0&&list.requestFocus()){
             if(list==savedList&&row>=0&&row<list.getCount()&&
                 java.util.Objects.equals(savedItem,item(list,row))){
@@ -94,7 +98,7 @@ final class TvNavigation {
         return true;
     }
     private boolean menu(CollectionPage p){
-        return jumpTo(p==null?m.setting:p.inQueue()?queueButton:libraryButton);
+        return jumpTo(p==null?m.setting:p.inQueue()?queueButton:p.discovering()?m.discoverButton:libraryButton);
     }
     boolean back(){
         if(m.playerPanel.hasFocus())return restore();
@@ -102,6 +106,12 @@ final class TvNavigation {
         CollectionPage p=collection();
         if(p==null)return !lyrics()&&!m.sources.online()&&rightList().hasFocus()&&
             (m.servers.open()||m.atRoot()&&!m.servers.hasParent())&&menu(null);
+        if(p.discovering()){
+            DiscoverPage d=p.discovery;
+            if(d.cards.hasFocus()||d.action.hasFocus())return jumpTo(d.tabs[d.section]);
+            if(d.hasFocus())return menu(p);
+            return false;
+        }
         if(!p.atRoot())return false;
         if(p.list.hasFocus())return jumpTo(p.activeTab());
         return p.strip.hasFocus()&&menu(p);
@@ -160,7 +170,7 @@ final class TvNavigation {
             else m.background.getOverlay().remove(outline);
         }
         CollectionPage p=collection();
-        String destination=lyrics()?"歌词":p==null?"文件列表":p.inQueue()?"队列":"曲库";
+        String destination=lyrics()?"歌词":p==null?"文件列表":p.inQueue()?"队列":p.discovering()?"发现":"曲库";
         String text;
         if(player)text=m.bar.hasFocus()?"播放进度    ← → 调整    ↑ 顶部菜单    ↓ 播放按钮    返回键回到"+destination:
             m.standardButton.hasFocus()?"确认仅本曲用普通音质    ↑ 顶部菜单    ↓ 重试    返回键回到"+destination:
@@ -175,10 +185,13 @@ final class TvNavigation {
         else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"长按确认打开歌曲选项    ":"")+
             (m.sources.nested()?"返回键上一级":m.sources.online()?"返回键回到目录":!m.atRoot()?"返回键上一级    ← ↑ ↑ 顶部菜单":
                 m.servers.hasParent()?"返回键回到服务器目录":"返回键到顶部菜单");
+        else if(p.discovering())text=p.discovery.cards.hasFocus()?"方向键选分类    确认查看歌曲    返回键回到分类栏":
+            "← → 选择    确认键切换    ↓ 浏览    返回键到顶部菜单";
         else if(p.strip.hasFocus()&&p.atRoot())text="曲库分类    ← → 选择    确认键切换    "+
             (shortcut!=null?"↓ 回到原位置    ":"")+"返回键到顶部菜单";
         else if(p.search.hasFocus())text="搜索    确认键输入    返回键关闭输入";
         else if(!p.list.hasFocus())text="方向键选择    确认键打开    返回键上一级";
+        else if(p.state.exclusions)text="确认键排除或恢复歌手    仅影响发现    返回键上一级";
         else text="← 播放控制    "+(p.artistList()?"→ 收藏或取消收藏    ":p.shown.isEmpty()?"确认键打开    ":"→ 歌曲选项    ")+(p.atRoot()?"返回键到分类    再按返回到顶部菜单":
             "返回键上一级    ← ↑ ↑ 顶部菜单");
         m.hint.setText(text);m.hint.setTextColor(player?Main.PEACH:Main.MUTED);

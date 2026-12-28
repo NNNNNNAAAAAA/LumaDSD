@@ -29,6 +29,7 @@ public class Main extends Activity {
     TextView lyricMode;
     boolean immersive;
     TextView miniTitle,miniPlay,miniDetail;
+    TextView discoverButton;
     TextView standardButton;
     private LinearLayout progress;
     private WebAudio.NoLossless standardOption;
@@ -109,15 +110,19 @@ public class Main extends Activity {
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff223540,0xff121e29,0xff0d151e}));
         LinearLayout header=line(false);add(root,header,-1,40,0);
         ImageView mark=new ImageView(this);mark.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
-        add(header,mark,38,38,0);gap(header,8);
-        TextView brand=text("L U M A",20,PAPER);brand.setTypeface(Typeface.DEFAULT_BOLD);add(header,brand,PHONE?76:94,-1,0);
+        add(header,mark,PHONE?32:38,PHONE?32:38,0);gap(header,PHONE?5:8);
+        TextView brand=text(PHONE?"LUMA":"L U M A",PHONE?16:20,PAPER);brand.setTypeface(Typeface.DEFAULT_BOLD);add(header,brand,PHONE?54:94,-1,0);
         stamp=text("音乐库",14,MUTED);if(!PHONE)add(header,stamp,0,-1,1);else add(header,new Space(this),0,1,1);
+        int gap=PHONE?5:7;
+        discoverButton=button("发现",shelf::discover);
+        discoverButton.setOnFocusChangeListener((v,f)->styleDiscovery());
+        add(header,discoverButton,PHONE?43:68,PHONE?40:34,0);gap(header,gap);
         TextView libraryButton=button("曲库",shelf::menu);
-        add(header,libraryButton,PHONE?46:68,PHONE?40:34,0);gap(header,7);
-        setting=button("音乐源",this::connect);add(header,setting,PHONE?64:82,PHONE?40:34,0);gap(header,7);
+        add(header,libraryButton,PHONE?43:68,PHONE?40:34,0);gap(header,gap);
+        setting=button("音乐源",this::connect);add(header,setting,PHONE?59:82,PHONE?40:34,0);gap(header,gap);
         TextView queueButton=button(PHONE?"队列":"播放队列",this::showQueue);
-        add(header,queueButton,PHONE?46:92,PHONE?40:34,0);gap(header,7);
-        add(header,button("设置",()->settings(false)),PHONE?46:68,PHONE?40:34,0);
+        add(header,queueButton,PHONE?43:92,PHONE?40:34,0);gap(header,gap);
+        add(header,button("设置",()->settings(false)),PHONE?43:68,PHONE?40:34,0);
         gap(root,16);
         LinearLayout body=line(PHONE);add(root,body,-1,0,1);
         LinearLayout left=playerPanel=line(true);
@@ -254,6 +259,13 @@ public class Main extends Activity {
         lyrics.panel.setVisibility(visible?View.VISIBLE:View.GONE);
         LinearLayout.LayoutParams p=(LinearLayout.LayoutParams)sleeve.getLayoutParams();
         p.height=visible?px(169):0;p.width=visible?px(258):px(320);p.weight=visible?0:1;sleeve.setLayoutParams(p);
+    }
+    void styleDiscovery(){
+        boolean focus=discoverButton.hasFocus()&&!PHONE;
+        boolean selected=shelf.browsing()&&shelf.page.hasDiscovery()&&!shelf.page.inQueue();
+        discoverButton.setSelected(selected);
+        discoverButton.setTextColor(focus?INK:selected?MINT:PAPER);
+        discoverButton.setBackground(bg(focus?PEACH:selected?0xff23443f:0xff243441,selected&&!focus?MINT:0));
     }
     void expand(boolean open){
         if(!PHONE){
@@ -526,7 +538,15 @@ public class Main extends Activity {
     }
     void step(int direction){
         if(queue.size()==0){message("请先选择曲目");return;}
+        Engine current=song;
+        boolean skipped=direction==1&&current!=null&&queue.size()>1&&current.listenSignal(false);
         start((index+direction+queue.size())%queue.size());
+        if(skipped&&current!=song&&song!=null&&!current.item.key().equals(song.item.key()))feedback(current.item,false);
+    }
+    private void feedback(Song item,boolean completed){
+        if(!prefs.getBoolean("personalMix",true))return;
+        String key=item.key();
+        shelf.serial.execute(()->shelf.db.feedback(key,completed));
     }
     void toggle(){
         if(song!=null)pause(!song.paused);
@@ -550,10 +570,15 @@ public class Main extends Activity {
     }
     void advance(Engine prior){
         if(prior.paused||warm==null||repeat>1||route!=prior.route||index+1>=queue.size()||warm.item!=queue.get(index+1))return;
+        boolean heard=prior.listenSignal(true);
         begin(index+1,0,prior);
+        if(heard&&song!=prior)feedback(prior.item,true);
     }
     void advanceCue(Engine current){
+        Song previous=current.item;
+        boolean heard=current.listenSignal(true);
         if(repeat>1||route!=current.route||index+1>=queue.size()||!current.continueCue(queue.get(index+1)))return;
+        if(heard)feedback(previous,true);
         index++;
         cancelWarm();
         lyrics.reset();lyricSpace(true);
@@ -651,6 +676,7 @@ public class Main extends Activity {
     void finished(String error,long retryAt,String report){
         lyrics.stopAi();
         cancelWarm();
+        if(error==null&&song.listenSignal(true))feedback(song.item,true);
         long length=song.duration;
         WebAudio.NoLossless option=song.standardRetry;
         resumeMs=retryAt;
@@ -743,6 +769,7 @@ public class Main extends Activity {
     private void reduceMemory(){
         if(song!=null)song.trim();
         if(shelf!=null)shelf.thumbs.trim();
+        if(shelf!=null&&shelf.page!=null)shelf.page.discovery.trim();
     }
     protected void onStop(){
         stopped=true;

@@ -352,9 +352,29 @@ JNIEXPORT jstring JNICALL Java_net_lumadsd_tv_Engine_stream(JNIEnv *e,jobject jo
             }
             break;
         }
-        for(unsigned i=0;i<fmt->nb_streams;i++)
-            if(fmt->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO)
-                tags(e,job,cls,fmt->streams[i]->metadata,1);
+        // Use the header already in memory. Do not fetch extra packets during a library scan.
+        int audio=av_find_best_stream(fmt,AVMEDIA_TYPE_AUDIO,-1,-1,NULL,0);
+        // Some demuxers leave rate and layout unset until decoding. The normal best-stream
+        // selection may skip those streams even when they have complete header metadata.
+        if(audio<0)for(unsigned i=0;i<fmt->nb_streams;i++){
+            if(fmt->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_AUDIO){audio=(int)i;break;}
+        }
+        if(audio>=0){
+            AVStream *stream=fmt->streams[audio];
+            AVCodecParameters *p=stream->codecpar;
+            tags(e,job,cls,stream->metadata,1);
+            int channels=p->ch_layout.nb_channels,hz=p->sample_rate;
+            int bits=p->bits_per_raw_sample>0?p->bits_per_raw_sample:p->bits_per_coded_sample;
+            // FLAC STREAMINFO has a 20-bit rate, 3-bit channel count and 5-bit depth at byte 10.
+            if(p->codec_id==AV_CODEC_ID_FLAC&&p->extradata&&p->extradata_size==34){
+                const uint8_t *b=p->extradata+10;
+                hz=(b[0]<<12)|(b[1]<<4)|(b[2]>>4);
+                channels=1+((b[2]>>1)&7);
+                bits=1+(((b[2]&1)<<4)|(b[3]>>4));
+            }
+            jmethodID info=(*e)->GetMethodID(e,cls,"audioInfo","(III)V");
+            if(info)(*e)->CallVoidMethod(e,job,info,channels,hz,bits);
+        }
         err=0;goto done;
     }
     if((err=avformat_find_stream_info(fmt,NULL))<0)goto done;

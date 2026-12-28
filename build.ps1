@@ -65,7 +65,7 @@ foreach($target in $Variants){
     Copy-Item local/dex/classes.dex "$out/pack/classes2.dex"
     & "$bt/aapt2.exe" compile --dir res -o "$out/res.zip"
     & "$bt/aapt2.exe" link -I $jar --manifest "$out/AndroidManifest.xml" -o "$out/base.apk" "$out/res.zip"
-    jar uf "$out/base.apk" -C "$out/pack" . -C . licenses -C . LICENSE -C . THIRD_PARTY.md -C . assets/bridge.js
+    jar uf "$out/base.apk" -C "$out/pack" . -C . licenses -C . LICENSE -C . THIRD_PARTY.md -C . assets/bridge.js -C . assets/discovery.webp
     & "$bt/zipalign.exe" -f -P 16 4 "$out/base.apk" "$out/aligned.apk"
     $apk="dist/LumaDSD-$flavor-$version.apk"
     if($Release){

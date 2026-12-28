@@ -50,6 +50,17 @@ public final class UpdateCheck extends Instrumentation {
                 db.artist("demo","Demo",true);
                 prefs.edit().putBoolean("savedArtist",true).commit();
             }
+            if(db.db().getVersion()>=4){
+                Song upgraded=db.list(Index.FAV).get(0);
+                check(upgraded.channels==0&&upgraded.sampleRate==0&&upgraded.bitDepth==0,"legacy stream properties unknown");
+                db.exclude("demo","Demo",true);
+                db.feedback(third.key(),false);
+                try(Index again=new Index(c)){
+                    check(again.excludedArtists().containsKey("demo")&&again.artists().containsKey("demo"),"exclusions independent");
+                    check(Integer.valueOf(-1).equals(again.feedback().get(third.key())),"listening table persisted");
+                    again.exclude("demo","Demo",false);again.clearFeedback();
+                }
+            }
             check(db.list("p:夜曲").size()==2&&db.list("p:夜曲").get(1).key().equals(third.key()),"playlist order");
             check(db.list(Index.REC).size()==2&&db.list(Index.REC).get(0).key().equals(second.key()),"history");
             List<Song> q=db.list(Index.QUEUE);

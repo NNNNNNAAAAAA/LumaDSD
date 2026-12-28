@@ -8,6 +8,11 @@ import java.util.regex.*;
 final class Song {
     final String id,path;
     String title,artist="",album="",genre="",art="",lrc="";
+    // Properties of the original stream, never the Android mixer or receiver.
+    int channels,sampleRate,bitDepth;
+    void copyAudio(Song other){
+        channels=other.channels;sampleRate=other.sampleRate;bitDepth=other.bitDepth;
+    }
     long from,to;
     boolean cue;
     // Keep only the fields whose display differs from the decoded MP3 metadata.
@@ -84,7 +89,7 @@ final class Song {
     }
     static ArrayList<Song> cue(String id,String dir,List<String> files,String text){
         ArrayList<Song> songs=new ArrayList<>();
-        String file=null,artist="",album="",trackArtist="",trackTitle="";
+        String file=null,artist="",album="",trackArtist="",trackTitle="",genre="",trackGenre="";
         boolean track=false;
         for(String raw:text.split("\\r?\\n")){
             String line=raw.trim();
@@ -101,7 +106,10 @@ final class Song {
                     }
                 }
             }else if(line.regionMatches(true,0,"TRACK ",0,6)){
-                track=line.toUpperCase(Locale.ROOT).endsWith(" AUDIO");trackArtist=artist;trackTitle="";
+                track=line.toUpperCase(Locale.ROOT).endsWith(" AUDIO");trackArtist=artist;trackTitle="";trackGenre=genre;
+            }else if(line.regionMatches(true,0,"REM GENRE ",0,10)){
+                String v=line.substring(10).trim().replaceAll("^\"|\"$","");
+                if(track)trackGenre=v;else genre=v;
             }else if(line.regionMatches(true,0,"PERFORMER ",0,10)){
                 String v=line.substring(10).trim().replaceAll("^\"|\"$","");
                 if(track)trackArtist=v;else artist=v;
@@ -114,7 +122,7 @@ final class Song {
                 Song s=new Song(id,dir+file);s.cue=true;
                 s.from=(Long.parseLong(i.group(1))*60+sec)*1000+Math.round(frame*1000.0/75);
                 s.title=trackTitle.isEmpty()?"Track "+(songs.size()+1):trackTitle;
-                s.artist=cueArtist(trackArtist.trim().isEmpty()?artist:trackArtist);s.album=album;
+                s.artist=cueArtist(trackArtist.trim().isEmpty()?artist:trackArtist);s.album=album;s.genre=trackGenre;
                 if(!songs.isEmpty()){
                     Song prev=songs.get(songs.size()-1);
                     if(prev.path.equals(s.path)){

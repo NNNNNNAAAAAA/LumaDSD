@@ -81,11 +81,18 @@ def build(abi):
                 backing=Path(tmp)/'backing.flac'
                 sp.run(['ffmpeg','-nostdin','-v','error','-i',str(silence),str(backing)],check=True)
                 extra.append((backing,'assets/backing.flac'))
+                surround=Path(tmp)/'surround.flac'
+                sp.run(['ffmpeg','-nostdin','-v','error','-i',str(silence),'-t','0.2','-ar','96000','-ac','6',
+                        '-sample_fmt','s32',str(surround)],check=True)
+                extra.append((surround,'assets/surround.flac'))
+                sample=Path(tmp)/'listen.flac'
+                sp.run(['ffmpeg','-nostdin','-v','error','-stream_loop','2','-i',str(silence),'-t','31',str(sample)],check=True)
+                extra.append((sample,'assets/listen.flac'))
                 for lib in ('libffmpeg.so','libluma.so'):
                     extra.append((libs/'pack/lib'/arch/lib,'lib/'+arch+'/'+lib))
             package(Path(tmp),abi,xml,
                     [tv/'Variant.java','qa/TvKeys.java',*sorted(Path('src').glob('*.java'))],[tv/'res.zip'],
-                    [('assets/bridge.js','assets/bridge.js'),
+                    [('assets/bridge.js','assets/bridge.js'),('assets/discovery.webp','assets/discovery.webp'),
                      (libs/'pack/lib'/arch/'libsource.so','lib/'+arch+'/libsource.so'),*extra])
         return
     arch = {'tv32':'armeabi-v7a','tv64':'arm64-v8a','mobile64':'arm64-v8a'}[abi]

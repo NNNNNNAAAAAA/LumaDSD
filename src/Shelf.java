@@ -100,7 +100,14 @@ final class Shelf {
     CollectionPage page;
     void menu(){
         if(browsing()&&page.inQueue())page.backFromQueue();
+        if(page!=null)page.exitDiscovery();
         openPage();
+    }
+    void discover(){
+        boolean files=!browsing();
+        if(!files&&page.inQueue())page.backFromQueue();
+        openPage();
+        page.showDiscovery(files,-1);
     }
     void queuePage(){
         boolean fromLibrary=browsing();
@@ -127,6 +134,7 @@ final class Shelf {
     }
     void suspendPage(){
         page.remember();page.hideSearch();page.setVisibility(View.GONE);m.filesPanel.setVisibility(View.VISIBLE);
+        m.styleDiscovery();
     }
     void resumePage(){
         m.filesPanel.setVisibility(View.GONE);page.setVisibility(View.VISIBLE);
@@ -169,6 +177,15 @@ final class Shelf {
         int viewArtist=labels.size();
         labels.add("查看歌手"+(credits.size()==1?"\n"+credits.values().iterator().next():
             credits.size()>1?"\n选择歌手":probe?"":"\n未标注歌手"));
+        boolean correct=prepare==null&&browsing()&&page.state.tile!=null&&page.state.tile.genre()&&page.shown.contains(s);
+        int editGenre=correct?labels.size():-1;
+        if(correct)labels.add("调整流派\n仅修改本机分类");
+        if(credits.size()==1){
+            String key=credits.keySet().iterator().next();
+            labels.add((db.excludedArtists().containsKey(key)?"恢复推荐歌手":"排除歌手")+"\n"+credits.get(key));
+        }else if(!credits.isEmpty())labels.add("排除或恢复歌手\n选择合唱中的一位歌手");
+        else if(probe)labels.add("读取标签并排除歌手");
+        int excludeAction=!credits.isEmpty()||probe?labels.size()-1:-1;
         int extra=labels.size();
         if(prepare==null)Collections.addAll(labels,"添加到歌单",playing?"歌词设置与匹配":"播放并查看歌词",
             Online.is(s.id)?"在线音源设置":s.id.equals(Index.OFF)?"移除离线副本":"下载到本机");
@@ -195,6 +212,12 @@ final class Shelf {
             }
             if(i==viewArtist||i==viewAlbum){
                 viewRelated(s,row,i==viewAlbum,credits,probe);return;
+            }
+            if(i==editGenre){page.discovery.correctGenre(s);return;}
+            if(i==excludeAction){
+                if(credits.isEmpty())readTags(s,copy->pickExclusion(Artists.credits(copy.artist)));
+                else pickExclusion(credits);
+                return;
             }
             if(i<extra){chooseArtist(s,credits,prepare,false);return;}
             switch(i-extra){
@@ -259,6 +282,22 @@ final class Shelf {
         boolean add=!db.artists().containsKey(key);
         db.artist(key,name,add);
         m.message((add?"已收藏艺术家 · ":"已取消收藏艺术家 · ")+name);favoritesChanged();
+    }
+    void pickExclusion(Map<String,String> credits){
+        if(credits.isEmpty()){m.message("这首歌没有歌手信息");return;}
+        String[] keys=credits.keySet().toArray(new String[0]);
+        if(keys.length==1){toggleExclusion(keys[0],credits.get(keys[0]));return;}
+        Map<String,String> excluded=db.excludedArtists();
+        String[] labels=new String[keys.length];
+        for(int i=0;i<keys.length;i++)labels[i]=(excluded.containsKey(keys[i])?"恢复推荐 · ":"排除 · ")+credits.get(keys[i]);
+        select("选择歌手",labels,i->toggleExclusion(keys[i],credits.get(keys[i])));
+    }
+    void toggleExclusion(String key,String name){
+        if(key.isEmpty())return;
+        boolean add=!db.excludedArtists().containsKey(key);
+        db.exclude(key,name,add);
+        m.message((add?"发现已排除 · ":"已恢复推荐 · ")+name);
+        if(page!=null)page.exclusionsChanged();
     }
     private void favoritesChanged(){
         if(!browsing())return;
@@ -387,13 +426,20 @@ final class Shelf {
                         Library.Folder f;
                         try{f=lib.list(dir,true);}catch(Exception ex){errors++;continue;}
                         if(f.art!=null)thumbs.directory(lib,f.song(e.id,dir,"folder"));
-                        Set<String> split=new HashSet<>();
+                        Map<String,Song> split=new HashMap<>();
                         for(String cue:f.cues){
                             if(stop||obsolete.contains(e.id))break;
                             try{
                                 for(Song s:lib.cue(e.id,dir,f,cue,m.prefs)){
                                     if(stop||obsolete.contains(e.id))break;
-                                    if(split.add(s.file())&&s.art.isEmpty())Engine.probe(m,lib,s);
+                                    Song disc=split.get(s.file());
+                                    if(disc==null){
+                                        disc=new Song(s.id,s.path);
+                                        if(manual||s.art.isEmpty())Engine.probe(m,lib,disc);
+                                        split.put(s.file(),disc);
+                                    }
+                                    s.copyAudio(disc);
+                                    if(s.genre.isEmpty())s.genre=disc.genre;
                                     db.put(s,stamp);count++;
                                 }
                             }catch(Exception ex){errors++;}
@@ -404,11 +450,15 @@ final class Shelf {
                                 if(dir.length()<2048&&dir.chars().filter(c->c=='/').count()<64)dirs.add(dir+name);
                                 continue;
                             }
-                            if(!Library.audio(name)||split.contains(name))continue;
+                            if(!Library.audio(name)||split.containsKey(name))continue;
                             Song s=f.song(e.id,dir,name);
                             String fingerprint=f.versions.get(name);
-                            if(fingerprint!=null)fingerprint="art1/"+fingerprint;
-                            if(db.unchanged(s,stamp,fingerprint)){count++;continue;}
+                            // Upgrade old audio headers only on a user-initiated scan.
+                            if(fingerprint!=null){
+                                String previous="art1/"+fingerprint;
+                                fingerprint="audio2/"+fingerprint;
+                                if(db.unchanged(s,stamp,fingerprint,manual?fingerprint:previous)){count++;continue;}
+                            }
                             if(!Engine.probe(m,lib,s))fingerprint=null;
                             if(stop||obsolete.contains(e.id))break;
                             db.put(s,stamp,fingerprint);count++;scanning=e.name+"  ·  "+count+" 首";
@@ -418,6 +468,7 @@ final class Shelf {
                     else if(!stop&&before==errors){
                         db.db().execSQL("UPDATE music SET scan=-1 WHERE lib=? AND scan>0 AND scan<>?",new Object[]{e.id,stamp});
                         db.db().delete("music","lib=? AND scan<0 AND k NOT IN (SELECT k FROM lists)",new String[]{e.id});
+                        db.removeOrphans();
                     }
                 }
                 if(manual||errors>0)info((stop?"已停止":"扫描完成")+"  ·  "+count+" 首"+(errors>0?"  ·  "+errors+" 项无法读取":""));
@@ -485,6 +536,7 @@ final class Shelf {
                 }
                 Song saved=new Song(Index.OFF,folder+"/"+file.getName());
                 saved.title=s.title;saved.artist=s.artist;saved.album=s.album;saved.genre=s.genre;
+                if(!online)saved.copyAudio(s);
                 saved.from=s.from;saved.to=s.to;saved.cue=s.cue;
                 if(!s.cue&&!Engine.probe(m,new Library("local","","",downloads),saved)&&online)
                     throw new OfflineFile.Problem("未能识别有效音频，未保存");
@@ -538,6 +590,7 @@ final class Shelf {
                 File cached=m.lyrics.cache(s);cached.delete();
                 Lyrics.forget(m.prefs.edit(),cached.getName()).remove("offset."+cached.getName()).apply();
                 db.db().delete("music","k=?",new String[]{s.key()});db.db().delete("lists","k=?",new String[]{s.key()});
+                db.removeOrphans();
                 m.message("已删除离线副本");changed();
             }).show();
     }

@@ -20,6 +20,7 @@ import org.json.*;
 public class TvKeys extends Instrumentation {
     static final int COUNT=6400;
     Main m;
+    boolean discoverTest,listenTest;
     CollectionPage p;
     VirtualDisplay display;
     Presentation presenter;
@@ -28,6 +29,8 @@ public class TvKeys extends Instrumentation {
     private boolean qualityTest,mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest,lockedTest,batchTest,noticeTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        discoverTest=b!=null&&"1".equals(b.getString("discover"));
+        listenTest=b!=null&&"1".equals(b.getString("listen"));
         qualityTest=b!=null&&"1".equals(b.getString("quality"));
         batchTest=b!=null&&"1".equals(b.getString("batch"));
         lockedTest=b!=null&&"1".equals(b.getString("locked"));
@@ -66,6 +69,8 @@ public class TvKeys extends Instrumentation {
         for(int i=0;i<35;i++)new File(dir,"Track "+i+".flac").createNewFile();
         File album=new File(dir,"Subfolder");album.mkdirs();
         for(int i=0;i<26;i++)new File(album,"Test "+i+".flac").createNewFile();
+        // Other isolated scenarios leave synthetic online queue entries under different IDs.
+        host.deleteDatabase("tracks.db");
         try(Index ix=new Index(host)){
             ix.db().beginTransaction();
             try{
@@ -147,7 +152,8 @@ public class TvKeys extends Instrumentation {
     }
     void screenshot(String name)throws Exception{
         ui(()->{
-            try(FileOutputStream file=host.openFileOutput(name+".png",0)){
+            try(FileOutputStream file=discoverTest?new FileOutputStream(new File(host.getExternalFilesDir(null),name+".png")):
+                    host.openFileOutput(name+".png",0)){
                 View v=m.background;
                 Bitmap b=Bitmap.createBitmap(v.getWidth(),v.getHeight(),Bitmap.Config.ARGB_8888);
                 v.draw(new Canvas(b));b.compress(Bitmap.CompressFormat.PNG,100,file);b.recycle();
@@ -1777,8 +1783,204 @@ public class TvKeys extends Instrumentation {
         log("Saved web queue and player restored");
     }
 
+    void listening()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).putBoolean("online",false).commit();
+        new Catalog(prefs).save(null,new Catalog.Entry("qa","本地测试","local","","","",""),true);
+        host.deleteDatabase("tracks.db");
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");foregroundPlayer();
+        java.util.ArrayList<Song> tracks=new java.util.ArrayList<>();
+        for(int i=0;i<5;i++){
+            String name="silent"+i+".flac";
+            try(InputStream in=host.getAssets().open("listen.flac")){
+                java.nio.file.Files.copy(in,new File(m.local,name).toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            tracks.add(new Song("qa",name));
+        }
+        Index db=m.shelf.db;
+        ui(()->m.play(tracks,0));
+        until(()->m.song!=null&&m.song.position()>3300,"first track");
+        ui(()->m.step(1));
+        until(()->m.index==1&&m.song!=null&&m.song.position()>1000,"next track");
+        check(Integer.valueOf(-1).equals(db.feedback().get(tracks.get(0).key())),"early manual skip");
+        ui(()->m.song.seek(4500));
+        until(()->!m.song.seeking&&m.song.position()>=4900,"seek after play");
+        ui(()->m.step(1));
+        until(()->m.index==2&&m.song!=null&&m.song.position()>3200,"third track");
+        ui(()->{m.pause(true);m.step(1);});
+        until(()->m.index==3&&m.song!=null&&m.song.position()>700,"fourth track");
+        check(db.feedback().size()==1,"seek and pause must not be skips");
+        log("PASS explicit next, seek and pause");
+        long end=SystemClock.elapsedRealtime()+42000;
+        while(m.index==3&&SystemClock.elapsedRealtime()<end)Thread.sleep(150);
+        until(()->m.index==4&&m.song!=null&&m.song.position()>3300,"natural handoff");
+        check(Integer.valueOf(1).equals(db.feedback().get(tracks.get(3).key())),"natural completion");
+        ui(()->{prefs.edit().putBoolean("personalMix",false).apply();m.step(1);});
+        until(()->m.index==0&&m.song!=null&&m.song.position()>500,"opt out");
+        ui(()->m.pause(true));
+        check(db.feedback().size()==2,"opt out retained no additional feedback");
+        log("PASS normal completion and opt-out");
+    }
+    void discovery()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).commit();
+        Catalog catalog=new Catalog(prefs);
+        catalog.save(null,new Catalog.Entry("qa","本地音乐","local","","","",""),true);
+        catalog.save(null,new Catalog.Entry("share","音乐收藏","music.example.org/shared","","","",""),false);
+        host.getSharedPreferences("sources",0).edit().clear().putString("web-demo","在线音乐")
+            .putString("web-off","已停用").putBoolean("off.web-off",true).commit();
+        host.deleteDatabase("tracks.db");host.deleteDatabase("sources.db");
+        File dir=new File(host.getExternalFilesDir(null),"Music");dir.mkdirs();
+        String[] genres={"Rock","摇滚","Classical","Jazz","Pop","Cantopop","J-Pop","民谣","轻音乐","原声带","动漫","钢琴","KTV","Electronic","New Age",""};
+        String[] titles={"远方来信","星河","雨后","晚风吹过","在水边","北方的海","夜航","初夏","街灯","不眠的城","半岛","海岸线","回家路上","远山","漫步云端","岛屿"};
+        String[] artists={"飞鸟乐队","时光列车","岛屿回声","夏田","林夕雨","青川","雾岛","西岸","长风","纸飞机","空山乐团"};
+        int count=Main.PHONE?320:COUNT;
+        try(Index ix=new Index(host)){
+            ix.db().beginTransaction();
+            try{
+                for(int i=0;i<count;i++){
+                    String lib=i%5==1?"share":i%5==2?"web-demo":"qa";
+                    Song s=new Song(lib,"Music/"+i+(i%13==0?".dsf":i%11==0?".tak":".flac"));
+                    s.genre=genres[i%genres.length];s.artist=artists[i%artists.length];
+                    s.title=titles[i%titles.length]+(i<176?"":" "+(i/176+1));
+                    s.album="专辑 "+(i%29+1);
+                    if(i==25)s.artist="飛鳥樂隊 & 島嶼回聲";
+                    s.channels=i%19==0?6:2;s.sampleRate=i%7==0?96000:44100;s.bitDepth=i%7==0?24:16;
+                    ix.put(s,1);
+                    if(i==1||i==11)ix.link(Index.FAV,s);
+                    if(i==9)ix.link(Index.REC,s);
+                }
+                ix.artist(artists[0],artists[0],true);
+                ix.put(new Song("web-off","hidden.flac"),1);
+                ix.db().setTransactionSuccessful();
+            }finally{ix.db().endTransaction();}
+            Song liked=ix.list(Index.FAV).get(0);
+            ix.feedback(liked.key(),true);ix.feedback(liked.key(),true);
+            check(ix.feedback().get(liked.key())==2,"completion");
+            ix.feedback(liked.key(),false);check(ix.feedback().get(liked.key())==-1,"skip");
+            ix.clearFeedback();check(ix.feedback().isEmpty()&&ix.recent().length==1&&ix.favoriteKeys().size()==2,"clear without data loss");
+        }
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");foregroundPlayer();
+        try(InputStream in=host.getAssets().open("surround.flac");FileOutputStream out=new FileOutputStream(new File(dir,"probe.flac"))){
+            byte[] buf=new byte[4096];int n;while((n=in.read(buf))>0)out.write(buf,0,n);
+        }
+        Song probe=new Song("qa","probe.flac");
+        check(Engine.probe(m,m.lib,probe),"probe");
+        check(probe.channels==6&&probe.sampleRate==96000&&probe.bitDepth==24,"source "+probe.channels+"/"+probe.sampleRate+"/"+probe.bitDepth);
+        log("PASS header 6ch 96/24 and feedback SQLite");
+        long started=SystemClock.elapsedRealtime();
+        if(Main.PHONE)tap("发现");
+        else ui(()->{m.discoverButton.requestFocusFromTouch();m.discoverButton.performClick();});
+        p=m.shelf.page;DiscoverPage d=p.discovery;
+        until(()->p.discovering()&&d.model!=null&&d.posters.size()==12&&d.posters.get(0).getWidth()>0,"tiles");
+        log("PASS grid "+count+" tracks "+(SystemClock.elapsedRealtime()-started)+" ms");
+        check(d.model.size(0)==count&&d.model.size(2)==count/5&&d.model.size(3)==count/5,"scope/hidden");
+        if(!Main.PHONE)expect(d.posters.get(0),"first tile");
+        screenshot("discover");
+        int back=KeyEvent.KEYCODE_BACK,down=KeyEvent.KEYCODE_DPAD_DOWN,ok=KeyEvent.KEYCODE_DPAD_CENTER;
+        if(Main.PHONE)tap("猜你喜欢，为你挑选");
+        else{
+            key(KeyEvent.KEYCODE_DPAD_RIGHT);expect(d.posters.get(1),"next tile");
+            key(KeyEvent.KEYCODE_DPAD_LEFT);key(KeyEvent.KEYCODE_DPAD_LEFT);expect(m.play,"play controls");
+            key(back);expect(d.posters.get(0),"player to grid");key(ok);
+        }
+        until(()->p.state.mix!=null&&p.shown.size()==30&&p.list.getChildCount()>0,"first mix");
+        screenshot("recommendations");
+        java.util.List<Song> before=new java.util.ArrayList<>(p.shown);
+        if(Main.PHONE)tap("换一批");else ui(()->p.sort.performClick());
+        until(()->p.shown.size()==30&&java.util.Collections.disjoint(before,p.shown),"batch rotation");
+        check(p.state.mix.reason.size()==30&&m.queue.isEmpty(),"reasons and no autoplay");
+        check(Artists.credits("飛鳥樂隊 & 島嶼回聲").containsKey("飞鸟乐队")&&Artists.credits("AC/DC").size()==1,"artist keys");
+        Song picked=p.shown.get(0);
+        if(Artists.credits(picked.artist).size()>1)picked=p.shown.get(1);
+        Song single=picked;
+        ui(()->p.options(p.shown.indexOf(single)));chooseRow("排除歌手");
+        until(()->!p.excluded.isEmpty()&&!p.shown.contains(single),"exclude inside live mix");
+        ui(()->p.sort.performClick());
+        until(()->p.shown.size()==30&&!p.shown.contains(single)&&d.model!=null,"reroll after exclusion");
+        for(Song s:p.shown)check(!s.artist.equals(single.artist),"excluded in reroll");
+        ui(()->m.shelf.pickExclusion(Artists.credits(single.artist)));
+        check(p.excluded.isEmpty(),"restore from menu");
+        key(back);until(()->p.discovering()&&d.posters.get(0).isShown(),"mix to discovery");
+        if(Main.PHONE)tap("流派");
+        else{
+            expect(d.posters.get(0),"remember tile");key(back);expect(d.tabs[0],"to tabs");
+            for(int i=0;i<3;i++)key(KeyEvent.KEYCODE_DPAD_RIGHT);
+            expect(d.tabs[3],"genres");key(ok);
+        }
+        until(()->d.section==Discovery.GENRES&&d.posters.size()>=8,"genre tab");screenshot("genres");
+        DiscoverPage.Poster rock=d.posters.get(1);
+        check(rock.tile==Discovery.Tile.ROCK,"merged rock");
+        if(Main.PHONE)tap(rock.getContentDescription().toString());
+        else {key(KeyEvent.KEYCODE_DPAD_RIGHT);expect(rock,"rock");key(ok);}
+        until(()->p.state.tile==Discovery.Tile.ROCK&&p.shown.size()==count/8,"bilingual genres");
+        Song original=p.shown.get(0);
+        String oldGenre=original.genre;
+        java.util.List<Song> one=java.util.Collections.singletonList(original);
+        m.shelf.db.chooseGenre(one,"JAZZ");m.shelf.db.put(original,2);
+        check("JAZZ".equals(m.shelf.db.genreChoices().get(original.key()))&&
+            oldGenre.equals(m.shelf.db.query("WHERE m.k=?",original.key()).get(0).genre),"choice survives rescan, original preserved");
+        m.shelf.db.chooseGenre(one,"");
+        ui(()->p.search.setText("远方来信"));
+        until(()->p.shown.size()==count/16,"search in genre");
+        key(back);key(back);
+        until(()->p.discovering()&&d.selected==1,"back to rock");
+        if(!Main.PHONE)expect(d.posters.get(1),"back to selected genre");
+        ui(()->d.change(Discovery.GENRES,Discovery.SMB));
+        until(()->d.scope==2&&d.model!=null&&d.posters.size()>=8,"SMB");
+        ui(()->d.posters.get(1).performClick());
+        until(()->p.state.tile==Discovery.Tile.ROCK&&!p.shown.isEmpty(),"SMB rock");
+        for(Song s:p.shown)check(s.id.equals("share"),"scope leakage");
+        Song edit=p.shown.get(0);
+        ui(()->p.options(0));chooseRow("调整流派");chooseRow("仅这首");chooseRow("爵士");
+        until(()->d.model!=null&&!p.shown.contains(edit)&&d.model.group(2,Discovery.Tile.JAZZ).contains(edit),"classify one track");
+        check("JAZZ".equals(m.shelf.db.genreChoices().get(edit.key())),"manual genre persisted");
+        m.shelf.db.chooseGenre(java.util.Collections.singletonList(edit),"");
+        key(back);ui(()->d.change(5,Discovery.ALL));
+        until(()->d.posters.size()>=5,"audio formats");
+        ui(()->d.open(Discovery.Tile.SURROUND,false));
+        until(()->!p.shown.isEmpty(),"surround");
+        for(Song s:p.shown)check(s.channels==6,"upmix leakage");
+        key(back);
+        ui(()->d.change(0,0));
+        tap("偏好");chooseRow("排除歌手 · 0 位");
+        until(()->p.state.exclusions&&p.rows.size()>5,"exclusion manager");
+        ui(()->p.search.setText("fn"));
+        until(()->p.rows.size()==1&&p.rows.get(0).label.equals(artists[0]),"artist initials");
+        ui(()->p.options(0));until(()->p.excluded.containsKey(artists[0]),"exclude artist");
+        key(back);
+        screenshot("excluded");
+        key(back);
+        until(()->p.discovering()&&d.model!=null&&d.model.excludedCount[0]>0,"reindex after exclusion");
+        int total=0;
+        for(int i=1;i<=3;i++){
+            check(d.model.excludedCount[i]>0,"blocked across sources");
+            total+=d.model.excludedCount[i];
+            for(Song s:d.model.group(i,Discovery.Tile.RANDOM))check(!s.artist.equals(artists[0])&&!s.artist.contains("飛鳥"),"duet filtered");
+        }
+        check(d.model.size(0)+total==count&&m.shelf.db.artists().containsKey(artists[0])&&m.shelf.db.favoriteKeys().size()==2,"no destructive edits");
+        try(Index persisted=new Index(host)){check(persisted.excludedArtists().containsKey(artists[0]),"persist excluded");}
+        tap("偏好");chooseRow("排除歌手 · 1 位");until(()->p.state.exclusions&&p.rows.size()==1,"excluded only");
+        ui(()->p.options(0));key(back);until(()->p.discovering()&&d.model!=null&&d.model.size(0)==count,"restore excluded");
+        log("PASS excluded artists, multi-credit, initials, independent favorites and live refresh");
+        if(!Main.PHONE){
+            ui(()->d.posters.get(0).requestFocusFromTouch());
+            key(back);key(back);expect(m.discoverButton,"grid shortcut");
+            key(down);until(()->d.cards.hasFocus(),"shortcut restore");
+        }
+        ui(()->m.shelf.menu());until(()->!p.loading&&p.state.type==CollectionPage.SONGS&&p.shown.size()==count+1,"library restored");
+        log("PASS discovery navigation, personalized mixes, grouping, filters and original library");
+    }
     @Override public void onStart(){
         try{
+            if(discoverTest){discovery();log("PASS");return;}
+            if(listenTest){listening();log("PASS");return;}
             if(detailTest){catalog();details();log("PASS");return;}
             if(singTest){songTiming();log("PASS");return;}
             if(smbTest){smbFolders();log("PASS");return;}

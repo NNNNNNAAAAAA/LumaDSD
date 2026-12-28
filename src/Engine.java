@@ -123,11 +123,28 @@ final class Engine implements Runnable {
         String value=new String(raw,java.nio.charset.StandardCharsets.UTF_8).trim();
         if(value.isEmpty())return;
         if(key==4){embedded=value;return;}
-        if(key==3)item.genre=value;
+        if(key==3&&(!item.cue||item.genre.isEmpty()))item.genre=value;
         else if(!item.cue&&key>=0&&key<=2)item.setTag(key,value);
     }
+    void audioInfo(int channels,int hz,int bits){
+        if(backing!=null||pick!=null)return;
+        if(channels>0)item.channels=channels;
+        if(hz>0)item.sampleRate=hz;
+        if(bits>0)item.bitDepth=bits;
+    }
+    private volatile boolean userSeek;
     void seek(long value){
-        if(duration>0)request.set(media().from+Math.max(0,Math.min(duration-1,value)));
+        if(duration>0){
+            userSeek=true;
+            request.set(media().from+Math.max(0,Math.min(duration-1,value)));
+        }
+    }
+    boolean listenSignal(boolean completed){
+        if(userSeek||startPosition>0||cancelled||shortFile||error!=null||duration<30000||rate<=0||stride<=0)return false;
+        if(completed)return written/stride*1000L/rate>=duration*4/5;
+        if(paused||buffering||seeking||stalledAt>=0||track==null)return false;
+        long at=position();
+        return at>=3000&&at<=Math.min(30000,duration/4);
     }
     long jump(){
         if(cancelled)return -2;
@@ -238,6 +255,7 @@ final class Engine implements Runnable {
             if(copy.from>0)request.set(copy.from+startPosition);
         }
         if(!waitTurn())return 0;
+        audioInfo(ch,hz,bits);
         stereoSource=ch==2;
         if(backing!=null&&(!stereoSource||route>=3||!"flac".equals(codec)||hz!=44100)){
             error="AI 伴奏格式不匹配，请重新生成";return 0;
@@ -463,8 +481,10 @@ final class Engine implements Runnable {
             (fileMs>0&&next.from>=fileMs))return false;
         base+=written/stride;
         written=offset=startPosition=0;
+        userSeek=false;
         duration=Math.max(0,(next.to>0?next.to:fileMs)-next.from);
         vocalCut=false;
+        next.copyAudio(item);
         item=next;
         transition="同文件连续分轨";
         try{initialUnderruns=track.getUnderrunCount();}catch(RuntimeException ignored){}

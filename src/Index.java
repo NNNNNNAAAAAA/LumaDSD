@@ -9,7 +9,7 @@ final class Index extends SQLiteOpenHelper {
     static final String OFF="offline",FAV="@fav",REC="@recent",QUEUE="@queue";
     private final SharedPreferences prefs;
     Index(Context c){
-        super(c,"tracks.db",null,3);setWriteAheadLoggingEnabled(true);
+        super(c,"tracks.db",null,4);setWriteAheadLoggingEnabled(true);
         prefs=c.getSharedPreferences("library",Context.MODE_PRIVATE);
     }
     public void onCreate(SQLiteDatabase db){
@@ -19,6 +19,7 @@ final class Index extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX refs ON music(lib,path,cue)");
         db.execSQL("CREATE TABLE lists(name TEXT,k TEXT,PRIMARY KEY(name,k))");
         createArtists(db);
+        createDiscovery(db);
     }
     public void onUpgrade(SQLiteDatabase d,int old,int now){
         if(old<2){
@@ -26,28 +27,92 @@ final class Index extends SQLiteOpenHelper {
             d.execSQL("CREATE INDEX refs ON music(lib,path,cue)");
         }
         if(old<3)createArtists(d);
+        if(old<4)createDiscovery(d);
     }
+    private void createDiscovery(SQLiteDatabase d){
+        for(String field:new String[]{"channels","hz","bits"})
+            d.execSQL("ALTER TABLE music ADD COLUMN "+field+" INTEGER DEFAULT 0");
+        d.execSQL("CREATE TABLE listening(k TEXT PRIMARY KEY,score INTEGER NOT NULL)");
+        d.execSQL("CREATE TABLE excluded_artists(k TEXT PRIMARY KEY,name TEXT NOT NULL)");
+        d.execSQL("CREATE TABLE genre_choices(k TEXT PRIMARY KEY,genre TEXT NOT NULL)");
+    }
+    // Keep corrections separate from tag data. A rescan replaces music rows, not user choices.
+    Map<String,String> genreChoices(){
+        Map<String,String> choices=new HashMap<>();
+        try(Cursor c=db().rawQuery("SELECT k,genre FROM genre_choices",null)){
+            while(c.moveToNext())choices.put(c.getString(0),c.getString(1));
+        }
+        return choices;
+    }
+    void chooseGenre(List<Song> songs,String genre){
+        SQLiteDatabase d=db();d.beginTransaction();
+        try{
+            for(Song s:songs){
+                if(genre.isEmpty())d.delete("genre_choices","k=?",new String[]{s.key()});
+                else d.execSQL("INSERT OR REPLACE INTO genre_choices(k,genre) SELECT k,? FROM music WHERE k=?",new Object[]{genre,s.key()});
+            }
+            d.setTransactionSuccessful();
+        }finally{d.endTransaction();}
+    }
+    void removeOrphans(){
+        for(String table:new String[]{"listening","genre_choices"})
+            db().delete(table,"NOT EXISTS (SELECT 1 FROM music WHERE music.k="+table+".k)",null);
+    }
+    // Keys only. Bound the history and give recent choices precedence over old ones.
+    void feedback(String key,boolean complete){
+        SQLiteDatabase d=db();
+        d.beginTransaction();
+        try{
+            d.execSQL("INSERT OR REPLACE INTO listening(k,score) SELECT ?,"
+                +(complete?"min(3,max(0,ifnull(score,0))+1)":"max(-3,min(0,ifnull(score,0))-1)")
+                +" FROM (SELECT (SELECT score FROM listening WHERE k=?) AS score)",new Object[]{key,key});
+            d.execSQL("DELETE FROM listening WHERE rowid IN (SELECT rowid FROM listening ORDER BY rowid DESC LIMIT -1 OFFSET 512)");
+            d.setTransactionSuccessful();
+        }finally{d.endTransaction();}
+    }
+    Map<String,Integer> feedback(){
+        Map<String,Integer> result=new LinkedHashMap<>();
+        try(Cursor c=db().rawQuery("SELECT k,score FROM listening ORDER BY rowid DESC",null)){
+            while(c.moveToNext())result.put(c.getString(0),c.getInt(1));
+        }
+        return result;
+    }
+    void clearFeedback(){db().delete("listening",null,null);}
+    String[] recent(){return words("SELECT k FROM lists WHERE name=? ORDER BY rowid DESC LIMIT 100",REC);}
     private void createArtists(SQLiteDatabase d){
         d.execSQL("CREATE TABLE artists(k TEXT PRIMARY KEY,name TEXT NOT NULL)");
     }
     Map<String,String> artists(){
+        return artistNames(false);
+    }
+    Map<String,String> excludedArtists(){
+        return artistNames(true);
+    }
+    private Map<String,String> artistNames(boolean excluded){
         Map<String,String> saved=new LinkedHashMap<>();
-        try(Cursor c=db().rawQuery("SELECT k,name FROM artists ORDER BY rowid DESC",null)){
+        String table=excluded?"excluded_artists":"artists";
+        try(Cursor c=db().rawQuery("SELECT k,name FROM "+table+" ORDER BY rowid DESC",null)){
             while(c.moveToNext())saved.put(c.getString(0),c.getString(1));
         }
         return saved;
     }
     void artist(String key,String name,boolean save){
+        setArtist("artists",key,name,save);
+    }
+    void exclude(String key,String name,boolean save){
+        setArtist("excluded_artists",key,name,save);
+    }
+    private void setArtist(String table,String key,String name,boolean save){
         if(key.isEmpty()||name.trim().isEmpty())return;
-        if(save)db().execSQL("INSERT OR REPLACE INTO artists VALUES(?,?)",new Object[]{key,name});
-        else db().delete("artists","k=?",new String[]{key});
+        if(save)db().execSQL("INSERT OR REPLACE INTO "+table+" VALUES(?,?)",new Object[]{key,name});
+        else db().delete(table,"k=?",new String[]{key});
     }
     SQLiteDatabase db(){return getWritableDatabase();}
-    boolean unchanged(Song s,long stamp,String fingerprint){
+    boolean unchanged(Song s,long stamp,String fingerprint,String compatible){
         if(fingerprint==null)return false;
         ContentValues v=new ContentValues();
         v.put("scan",stamp);v.put("lrc",s.lrc);v.put("art",s.art);
-        return db().update("music",v,"k=? AND fingerprint=?",new String[]{s.key(),fingerprint})>0;
+        return db().update("music",v,"k=? AND fingerprint IN (?,?)",new String[]{s.key(),fingerprint,compatible})>0;
     }
     void put(Song s,long stamp){put(s,stamp,null);}
     void put(Song s,long stamp,String fingerprint){
@@ -55,6 +120,9 @@ final class Index extends SQLiteOpenHelper {
         v.put("k",s.key());v.put("lib",s.id);v.put("path",s.path);v.put("start",s.from);v.put("stop",s.to);
         v.put("cue",s.cue);putTags(v,s);
         v.put("genre",s.genre);v.put("art",s.art);v.put("lrc",s.lrc);
+        if(s.channels>0)v.put("channels",s.channels);
+        if(s.sampleRate>0)v.put("hz",s.sampleRate);
+        if(s.bitDepth>0)v.put("bits",s.bitDepth);
         if(stamp>0)v.put("scan",stamp);
         if(fingerprint!=null)v.put("fingerprint",fingerprint);
         SQLiteDatabase d=db();
@@ -67,7 +135,15 @@ final class Index extends SQLiteOpenHelper {
                 if(!s.genre.isEmpty())v.put("genre",s.genre);
                 d.update("music",v,"k=?",new String[]{s.key()});
             }
-        }else d.replaceOrThrow("music",null,v);
+        }else{
+            if(s.cue){
+                // Automatic scans may reuse a folder cover and never open the audio file.
+                if(s.channels==0&&s.genre.isEmpty())v.remove("genre");
+                if(d.update("music",v,"k=?",new String[]{s.key()})>0)return;
+                v.put("genre",s.genre);
+            }
+            d.replaceOrThrow("music",null,v);
+        }
     }
     private static void putTags(ContentValues v,Song s){
         v.put("title",s.rawTag(0));v.put("artist",s.rawTag(1));v.put("album",s.rawTag(2));
@@ -79,6 +155,9 @@ final class Index extends SQLiteOpenHelper {
     Song read(Cursor c){
         Song s=new Song(c.getString(1),c.getString(2));s.from=c.getLong(3);s.to=c.getLong(4);s.cue=c.getInt(5)>0;
         s.title=c.getString(6);s.artist=c.getString(7);s.album=c.getString(8);s.genre=c.getString(9);s.art=c.getString(10);s.lrc=c.getString(11);
+        s.channels=c.getInt(c.getColumnIndexOrThrow("channels"));
+        s.sampleRate=c.getInt(c.getColumnIndexOrThrow("hz"));
+        s.bitDepth=c.getInt(c.getColumnIndexOrThrow("bits"));
         if(s.cue)s.artist=Song.cueArtist(s.artist);
         if(s.mp3()){
             for(int i=0;i<3;i++)s.setTag(i,s.rawTag(i));
@@ -127,6 +206,8 @@ final class Index extends SQLiteOpenHelper {
         }finally{d.endTransaction();}
     }
     void remove(String id){
+        db().delete("listening","k IN (SELECT k FROM music WHERE lib=?)",new String[]{id});
+        db().delete("genre_choices","k IN (SELECT k FROM music WHERE lib=?)",new String[]{id});
         db().delete("lists","k IN (SELECT k FROM music WHERE lib=?)",new String[]{id});
         db().delete("music","lib=?",new String[]{id});
     }

@@ -74,7 +74,8 @@ final class SettingsPage extends MenuPage {
         toggle(app,"自动检查更新","autoCheck",true,()->{
             boolean enabled=!m.prefs.getBoolean("autoCheck",true);
             m.prefs.edit().putBoolean("autoCheck",enabled).apply();
-            m.message(enabled?"启动时每天最多检查一次":"自动检查已关闭");
+            m.updates.autoChanged(enabled);
+            m.message(enabled?"每天检查一次，有新版时弹窗提示":"软件自动检查已关闭");
         });
         link(app,"立即检查更新",m.updates::source,()->m.updates.check(true));
     }

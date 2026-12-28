@@ -282,9 +282,12 @@ public class Main extends Activity {
     protected void onStart(){super.onStart();stopped=false;}
     protected void onResume(){
         super.onResume();resumed=true;lyrics.wake();updates.resume();online.foreground(true);
-        timer.postDelayed(()->{if(resumed&&hasWindowFocus())updates.check(false);},2600);
     }
-    protected void onPause(){shelf.remember();resumed=false;lyrics.stopFrame();online.foreground(false);super.onPause();}
+    public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused&&updates!=null)updates.prompt();
+    }
+    protected void onPause(){shelf.remember();resumed=false;lyrics.stopFrame();updates.pause();online.foreground(false);super.onPause();}
     final Runnable tick=new Runnable(){public void run(){
         if(resumed&&song!=null){
             long at=song.position(),len=song.duration;lyrics.tick(at);
@@ -424,7 +427,6 @@ public class Main extends Activity {
                         list.setSelection(select==null&&!root&&entries.size()>1?1:Math.max(0,entries.indexOf(select)));list.post(this::repaint);
                     }else if(focus)setting.requestFocus();
                     catalog.remember(path);
-                    if(resumed&&hasWindowFocus())updates.check(false);
                 });
             }catch(Exception|LinkageError e){
                 runOnUiThread(()->{

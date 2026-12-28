@@ -35,10 +35,13 @@ final class Online {
             public void onUpgrade(SQLiteDatabase d,int old,int now){}
         };
     }
-    void close(){closed=true;foreground(false);feedWorker.shutdownNow();worker.shutdownNow();store.close();}
+    void close(){closed=true;foreground(false);notices.clear();feedWorker.shutdownNow();worker.shutdownNow();store.close();}
     private static final String[] FEED_KEYS={"feed.","digest.","version.","checked.","pending.","unlock.","locked."};
     private final ExecutorService feedWorker=Executors.newSingleThreadExecutor();
     private final Set<String> checking=new HashSet<>(); // main thread only
+    private final Map<String,FeedNotice> notices=new LinkedHashMap<>();
+    private boolean applying;
+    boolean applyingUpdate(){return applying;}
     private volatile boolean activeFeeds;
     private final Runnable scanFeeds=new Runnable(){
         public void run(){
@@ -84,9 +87,12 @@ final class Online {
     }
     void checkFeed(String id,boolean manual){
         String feed=prefs.getString("feed."+id,null),revision=prefs.getString("rev."+id,"");
-        if(feed==null)return;
+        if(closed||feed==null)return;
         if(!enabled(id)){if(manual)m.message("请先启用音源");return;}
+        FeedNotice queued=notices.get(id);
+        if(!manual&&queued!=null&&queued.valid())return;
         if(!checking.add(id)){if(manual)m.message("正在检查此音源");return;}
+        notices.remove(id);
         if(manual)m.message("正在检查音源更新…");
         feedWorker.execute(()->{
             try{
@@ -107,13 +113,12 @@ final class Online {
                 if(plain!=null){compareFeed(id,revision,feed,manual,plain,wrapped);return;}
                 post(()->{
                     if(!current(id,revision,feed)||!enabled(id))return;
-                    prefs.edit().putBoolean("locked."+id,true).putLong("checked."+id,System.currentTimeMillis()).apply();
-                    String name=prefs.getString(id,"");
-                    if(!m.resumed)return;
-                    if(!manual){m.message(name+" 需要密码，请在音源订阅中解锁");return;}
-                    unlock(box,name,(raw,key)->{
-                        if(current(id,revision,feed)&&enabled(id))compareFeed(id,revision,feed,true,raw,key);
-                    });
+                    prefs.edit().putBoolean("locked."+id,true).remove("pending."+id).remove("checked."+id).apply();
+                    FeedNotice notice=new FeedNotice(id,revision,feed,box,null,null,null);
+                    if(manual&&m.resumed){
+                        acknowledged(Collections.singletonList(notice));
+                        unlock(box,notice.name(),(raw,key)->compareFeed(id,revision,feed,true,raw,key));
+                    }else notices.put(id,notice);
                 });
             }catch(Exception|StackOverflowError failure){
                 post(()->{
@@ -123,7 +128,7 @@ final class Online {
                     if(manual)m.message(failure instanceof SourceDownload.ShareProblem||failure instanceof SourceEnvelope.Problem?
                         failure.getMessage():"检查失败，已保留当前音源");
                 });
-            }finally{post(()->checking.remove(id));}
+            }finally{post(()->{checking.remove(id);m.updates.prompt();});}
         });
     }
     private void compareFeed(String id,String revision,String feed,boolean manual,String raw,String wrapped)throws Exception{
@@ -139,32 +144,133 @@ final class Online {
             protectExisting(id,revision,feed);
         post(()->{
             if(!current(id,revision,feed)||!enabled(id))return;
-            if(!m.resumed&&update!=null)return; // Recheck on resume so the user sees the prompt.
-            SharedPreferences.Editor edit=prefs.edit().putLong("checked."+id,System.currentTimeMillis())
-                .putBoolean("pending."+id,update!=null);
+            SharedPreferences.Editor edit=prefs.edit().putBoolean("pending."+id,update!=null);
+            // Until the dialog is shown a cold start must be allowed to rediscover the change.
+            if(update==null)edit.putLong("checked."+id,System.currentTimeMillis());
+            else edit.remove("checked."+id);
             if(!changed&&wrapped!=null)edit.putString("unlock."+id,wrapped).remove("locked."+id);
             edit.apply();
-            if(!m.resumed)return;
             if(update==null){
-                if(manual)m.message(older?"远端版本较旧，已保留当前版本":
+                if(manual&&m.resumed)m.message(older?"远端版本较旧，已保留当前版本":
                     wrapped!=null?"已解锁，当前音源已是最新版本":"已是最新内容");
                 return;
             }
-            String name=prefs.getString(id,"");
-            if(!manual&&(!m.hasWindowFocus()||m.song!=null&&!m.song.paused)){
-                m.message(name+" 有更新，可在音源管理中查看");return;
-            }
             String change=previous.isEmpty()||version.isEmpty()||version.equals(previous)?
                 "内容已变化":previous+" → "+version;
-            String info=name+" · "+change+"\n"+(update.has("script")?
-                "确认后将检测新脚本并重新授权。":"确认后将替换当前歌单。")+
-                "\n更新会停止该音源的当前播放。";
-            new LumaDialog(m).setTitle("音源有更新 · "+update.optString("name")).setMessage(info)
-                .setNegativeButton("稍后",null).setPositiveButton("确认更新",(d,i)->
-                    run("更新失败，已保留原音源",()->{
-                        if(!enabled(id)||!current(id,revision,feed))return;
-                        install(id,update,raw,feed,revision,feed,wrapped);
-                    })).show();
+            FeedNotice notice=new FeedNotice(id,revision,feed,null,raw,wrapped,change);
+            if(manual&&m.resumed)showUpdates(Collections.singletonList(notice),true);
+            else{notices.put(id,notice);m.updates.prompt();}
+        });
+    }
+
+    // Keep only the verified download in memory. Revalidate the binding before showing or applying it.
+    private final class FeedNotice {
+        final String id,revision,feed,raw,wrapped,change;
+        final SourceEnvelope box;
+        FeedNotice(String id,String revision,String feed,SourceEnvelope box,String raw,String wrapped,String change){
+            this.id=id;this.revision=revision;this.feed=feed;this.box=box;
+            this.raw=raw;this.wrapped=wrapped;this.change=change;
+        }
+        String name(){return prefs.getString(id,"");}
+        boolean valid(){return enabled(id)&&current(id,revision,feed);}
+        boolean playing(){return m.song!=null&&id.equals(m.song.item.id);}
+    }
+    private void acknowledged(List<FeedNotice> items){
+        SharedPreferences.Editor edit=prefs.edit();
+        long now=System.currentTimeMillis();
+        for(FeedNotice f:items){notices.remove(f.id);edit.putLong("checked."+f.id,now);}
+        edit.apply();
+    }
+    void showPending(){
+        if(closed||!checking.isEmpty()||notices.isEmpty())return;
+        List<FeedNotice> ready=new ArrayList<>(),locked=new ArrayList<>();
+        notices.values().removeIf(f->!f.valid());
+        for(FeedNotice f:notices.values())(f.box==null?ready:locked).add(f);
+        if(!ready.isEmpty())showUpdates(ready,false);
+        else if(!locked.isEmpty()){
+            List<String> names=new ArrayList<>();
+            for(FeedNotice f:locked)names.add(f.name());
+            new LumaDialog(m).setTitle("音源订阅需要密码")
+                .setMessage(String.join("、",names)+"\n解锁后才能检查更新。选择稍后可继续使用当前版本。")
+                .setNegativeButton("稍后",null).setPositiveButton("输入密码",(d,i)->unlockNotices(locked)).show();
+            acknowledged(locked);
+        }
+    }
+    private void unlockNotices(List<FeedNotice> items){
+        passwordDialog("解锁音源 · "+items.get(0).name(),"密码仅在此设备上使用。同一密码可解锁本批多个音源。",
+            chars->{
+                List<Job> jobs=new ArrayList<>();
+                for(FeedNotice f:items){
+                    if(!f.valid())continue;
+                    try{
+                        SourceEnvelope.Opened opened=f.box.unlock(chars);
+                        String raw=opened.text,wrapped=Library.crypt(opened.key,true);
+                        jobs.add(()->compareFeed(f.id,f.revision,f.feed,false,raw,wrapped));
+                    }catch(SourceEnvelope.Problem e){if(jobs.isEmpty())throw e;}
+                }
+                return ()->{
+                    if(jobs.size()<items.size())m.message("部分音源未解锁，可在音源管理中单独输入密码");
+                    applying=true;
+                    worker.execute(()->{
+                        try{
+                            for(Job job:jobs)try{job.run();}
+                            catch(Exception|StackOverflowError e){post(()->m.message("音源格式异常，已保留原音源"));}
+                        }finally{post(this::finishedUpdates);}
+                    });
+                };
+            },null,null);
+    }
+    private void showUpdates(List<FeedNotice> items,boolean manual){
+        FeedNotice first=items.get(0);
+        if(items.size()==1){
+            String info=first.change+"\n"+("歌单".equals(prefs.getString("kind."+first.id,""))?
+                "确认后将替换当前歌单。":"确认后将检测新脚本并重新授权。")+
+                (first.playing()?"\n更新会停止该音源的当前播放。":"");
+            new LumaDialog(m).setTitle("音源有更新 · "+first.name()).setMessage(info)
+                .setNegativeButton("稍后",null).setPositiveButton(manual?"确认更新":"立即更新",
+                    (d,i)->applyUpdates(items)).show();
+        }else{
+            String[] labels=new String[items.size()];
+            boolean[] selected=new boolean[items.size()];
+            for(int i=0;i<items.size();i++){
+                FeedNotice f=items.get(i);
+                labels[i]=f.name()+" · "+f.change+(f.playing()?"\n更新会停止当前播放":"");
+                selected[i]=!f.playing();
+            }
+            AlertDialog dialog=new LumaDialog(m).setTitle(items.size()+" 个音源有更新")
+                .setMultiChoiceItems(labels,selected,(d,i,on)->selected[i]=on)
+                .setNegativeButton("稍后",null).setPositiveButton("立即更新",null).show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                List<FeedNotice> chosen=new ArrayList<>();
+                for(int i=0;i<selected.length;i++)if(selected[i])chosen.add(items.get(i));
+                if(chosen.isEmpty()){m.message("请至少选择一个音源");return;}
+                dialog.dismiss();applyUpdates(chosen);
+            });
+        }
+        acknowledged(items);
+    }
+    private void finishedUpdates(){applying=false;m.updates.prompt();}
+    private void applyUpdates(List<FeedNotice> items){
+        if(applying){m.message("正在更新音源");return;}
+        applying=true;
+        worker.execute(()->{
+            List<FeedNotice> done=new ArrayList<>();
+            for(FeedNotice f:items){
+                if(!f.valid())continue;
+                try{
+                    install(f.id,SourceFormat.parse(f.raw),f.raw,f.feed,f.revision,f.feed,f.wrapped,true);
+                    if(!f.revision.equals(prefs.getString("rev."+f.id,"")))done.add(f);
+                }catch(Exception|StackOverflowError e){/* Keep this source and continue with the rest. */}
+            }
+            post(()->{
+                for(FeedNotice f:done)stop(f.id,false);
+                if(!done.isEmpty())m.sources.refresh();
+                if(done.isEmpty())m.message("更新未完成，已保留原音源");
+                else if(items.size()==1)m.message(items.get(0).name()+" 已更新");
+                else m.message("已更新 "+done.size()+" / "+items.size()+" 个音源"+
+                    (done.size()<items.size()?"，其余保留原版本":""));
+                finishedUpdates();
+            });
         });
     }
 

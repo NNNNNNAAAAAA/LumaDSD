@@ -25,12 +25,13 @@ public class TvKeys extends Instrumentation {
     Presentation presenter;
     ImageReader images;
     Context host;
-    private boolean qualityTest,mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest,lockedTest,batchTest;
+    private boolean qualityTest,mixTest,focusTest,feedTest,routeTest,smbTest,singTest,detailTest,lockedTest,batchTest,noticeTest;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         qualityTest=b!=null&&"1".equals(b.getString("quality"));
         batchTest=b!=null&&"1".equals(b.getString("batch"));
         lockedTest=b!=null&&"1".equals(b.getString("locked"));
+        noticeTest=b!=null&&"1".equals(b.getString("notices"));
         detailTest=b!=null&&"1".equals(b.getString("detail"));
         singTest=b!=null&&"1".equals(b.getString("sing"));
         smbTest=b!=null&&"1".equals(b.getString("smb"));
@@ -1287,6 +1288,119 @@ public class TvKeys extends Instrumentation {
         check(sources.getAll().keySet().stream().filter(Online::is).count()==4,"cancel kept old sources");
         log("Batch subscriptions OK: share messages, passwords, duplicate and failed links, retry, consent, cancellation");
     }
+    void foregroundPlayer()throws Exception{
+        // Dismiss management and any first-run source picker in the empty test profile.
+        waitForIdleSync();Thread.sleep(500);
+        for(int i=0;i<4;i++){
+            boolean[] focused={false};
+            ui(()->focused[0]=m.hasWindowFocus());
+            if(focused[0])break;
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);waitForIdleSync();Thread.sleep(450);
+        }
+        until(()->m.hasWindowFocus(),"app foreground");
+    }
+    void noticeText(String text)throws Exception{
+        for(int i=0;i<60;i++){
+            android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null&&host.getPackageName().equals(String.valueOf(root.getPackageName()))&&
+                    !root.findAccessibilityNodeInfosByText(text).isEmpty())return;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("notice "+text);
+    }
+    void updateNotices()throws Exception{
+        host=getTargetContext();
+        check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
+        SharedPreferences sources=host.getSharedPreferences("sources",0);
+        sources.edit().clear().commit();host.deleteDatabase("sources.db");
+        SharedPreferences prefs=host.getSharedPreferences("library",0);
+        prefs.edit().clear().putBoolean("autoCheck",false).putBoolean("testUpdates",false).commit();
+        m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        until(()->m.resumed&&!m.loading,"launch");
+        foregroundPlayer();
+        String version="2.0.0",file=Updates.asset(version);
+        JSONObject asset=new JSONObject().put("name",file).put("size",12345678)
+            .put("digest","sha256:"+new String(new char[64]).replace('\0','d'))
+            .put("browser_download_url",Updates.PAGE+"/download/v"+version+"/"+file);
+        String release=new JSONObject().put("tag_name","v"+version).put("draft",false)
+            .put("prerelease",false).put("assets",new JSONArray().put(asset)).toString();
+        java.util.concurrent.atomic.AtomicInteger reads=new java.util.concurrent.atomic.AtomicInteger();
+        String base="https://example.org/";
+        java.util.concurrent.atomic.AtomicReference<String> v=new java.util.concurrent.atomic.AtomicReference<>("1.0.0");
+        ui(()->{
+            m.updates.pause();
+            m.updates=new Updates(m,url->{reads.incrementAndGet();return release;});
+            m.online.close();
+            m.online=new Online(m,url->{
+                String name=url.substring(base.length(),url.length()-3);
+                return "// @name "+name+"\n// @version "+v.get()+"\nmodule.exports={platform:'"+name+"',search:async()=>({data:[],isEnd:true})}";
+            });
+        });
+        String[] names={"Amber","Indigo","Violet"},ids=new String[3];
+        for(int i=0;i<names.length;i++){
+            String name=names[i];
+            ui(()->m.online.importLink(null,base+name+".js"));tap("导入并订阅");
+            until(()->sources.getAll().containsValue(name),"install "+name);
+            ids[i]=sources.getAll().keySet().stream().filter(k->Online.is(k)&&name.equals(sources.getString(k,""))).findFirst().get();
+            foregroundPlayer();
+        }
+        String a=ids[0],b=ids[1],c=ids[2];
+        v.set("1.2.0");
+        AlertDialog[] blocker=new AlertDialog[1];
+        ui(()->{
+            Song playing=new Song(a,"demo.flac");playing.title="fixture";
+            m.queue.clear();m.queue.add(playing);m.index=0;
+            m.song=new Engine(m,new Library("","","",m.local),playing);
+            m.song.paused=false;
+            blocker[0]=new LumaDialog(m).setTitle("已打开的菜单").setNegativeButton("收起",null).show();
+        });
+        until(()->!m.hasWindowFocus(),"menu focus");
+        ui(()->{
+            m.online.foreground(true);
+            prefs.edit().putBoolean("autoCheck",true).apply();
+            m.updates.check(false);
+            for(String id:ids)m.online.checkFeed(id,false);
+            m.resumed=false;
+        });
+        until(()->reads.get()>0&&sources.getBoolean("pending."+c,false),"background downloads");
+        Thread.sleep(550);
+        check(!prefs.contains("lastCheck")&&!sources.contains("checked."+a),"unseen notices remain due");
+        ui(()->{
+            sources.edit().putBoolean("off."+c,true).apply();
+            m.resumed=true;m.updates.resume();
+        });
+        Thread.sleep(650);
+        noticeText("已打开的菜单");
+        check(!prefs.contains("lastCheck")&&!sources.contains("checked."+b),"modal not covered");
+        tap("收起");
+        noticeText("发现正式版 2.0.0");
+        noticeText("立即更新");
+        check(!sources.contains("checked."+a),"one dialog at a time");
+        tap("稍后");
+        noticeText("2 个音源有更新");
+        noticeText("Amber");noticeText("Indigo");noticeText("更新会停止当前播放");
+        tap("立即更新");
+        until(()->"1.2.0".equals(sources.getString("version."+b,"")),"selected update applied");
+        check("1.0.0".equals(sources.getString("version."+a,""))&&"1.0.0".equals(sources.getString("version."+c,"")),"playing and disabled skipped");
+        ui(()->{
+            check(m.song!=null&&!m.song.cancelled&&!m.song.paused,"uninterrupted playback");
+            m.updates.check(false);m.updates.prompt();
+        });
+        Thread.sleep(600);
+        ui(()->check(m.hasWindowFocus()&&reads.get()==1,"deferred until next daily check"));
+        ui(()->m.online.checkFeed(a,false));
+        noticeText("音源有更新 · Amber");noticeText("1.0.0 → 1.2.0");
+        tap("稍后");
+        ui(()->check(m.song!=null&&!m.song.cancelled&&!m.song.paused,"single notice preserves playback"));
+        check("1.0.0".equals(sources.getString("version."+a,""))&&sources.getBoolean("pending."+a,false),"deferred version retained");
+        ui(()->{prefs.edit().remove("lastCheck").apply();m.updates.check(false);});
+        until(()->reads.get()==2,"second check");
+        ui(()->{prefs.edit().putBoolean("autoCheck",false).apply();m.updates.autoChanged(false);});
+        Thread.sleep(650);
+        ui(()->check(m.hasWindowFocus()&&!prefs.contains("lastCheck"),"disable cancels automatic notice"));
+        ui(()->m.updates.check(true));noticeText("发现正式版 2.0.0");tap("稍后");
+        log("Update notices OK: foreground, modal, playback, grouping, opt-out, stale binding, manual check");
+    }
     void lockedSources()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
@@ -1333,9 +1447,11 @@ public class TvKeys extends Instrumentation {
         ui(()->m.online.checkFeed(id,true));
         until(()->sources.contains("checked."+id),"plaintext downgrade rejected");
         check(now.equals(sources.getString("rev."+id,""))&&!sources.getBoolean("pending."+id,false),"no downgrade");
+        foregroundPlayer();
         body.set(next.substring(0,50)+(next.charAt(50)=='a'?"b":"a")+next.substring(51));
         ui(()->{m.online.foreground(true);m.online.checkFeed(id,false);});
         until(()->sources.getBoolean("locked."+id,false),"corrupt update requires action");
+        noticeText("音源订阅需要密码");tap("稍后");
         check(now.equals(sources.getString("rev."+id,""))&&sealedKey.equals(sources.getString("unlock."+id,"")),"old source retained");
         protectedScript(id,changed);
         body.set(next);
@@ -1352,11 +1468,12 @@ public class TvKeys extends Instrumentation {
         String legacy=sources.getAll().keySet().stream().filter(k->k.startsWith("feed.")).findFirst().get().substring(5);
         check(!id.equals(legacy)&&rootPayload(legacy).contains("module.exports"),"legacy plaintext");
         String revision=sources.getString("rev."+legacy,"");
+        foregroundPlayer();
         body.set(next);
         ui(()->m.online.checkFeed(legacy,false));
         until(()->sources.getBoolean("locked."+legacy,false),"automatic check requests manual unlock");
         check(!sources.contains("unlock."+legacy),"no key reuse across subscriptions");
-        ui(()->m.online.feedMenu(legacy));tap("输入密码并检查更新");typePassword(pass,false);
+        noticeText("音源订阅需要密码");tap("输入密码");typePassword(pass,false);
         until(()->sources.contains("unlock."+legacy)&&!sources.contains("locked."+legacy),"migration");
         check(revision.equals(sources.getString("rev."+legacy,"")),"same script not restarted");
         protectedScript(legacy,changed);
@@ -1392,15 +1509,7 @@ public class TvKeys extends Instrumentation {
         ui(()->m.online.importLink(id,address));tap("导入并订阅");
         until(()->!cipher.equals(sources.getString("feed."+id,"")),"same script binding");
         check(rev.equals(sources.getString("rev."+id,"")),"rebound without reinstall");
-        // Dismiss management and any first-run source picker in the empty test profile.
-        waitForIdleSync();Thread.sleep(500);
-        for(int i=0;i<4;i++){
-            boolean[] focused={false};
-            ui(()->focused[0]=m.hasWindowFocus());
-            if(focused[0])break;
-            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);waitForIdleSync();Thread.sleep(450);
-        }
-        until(()->m.hasWindowFocus(),"app foreground");
+        foregroundPlayer();
         body.set(revised);
         sources.edit().putString(id,"Alias").putString("quality."+id,"high").remove("checked."+id).commit();
         ui(()->m.online.foreground(true));
@@ -1676,6 +1785,7 @@ public class TvKeys extends Instrumentation {
             if(qualityTest){standardQuality();log("PASS");return;}
             if(routeTest){routes();log("PASS");return;}
             if(batchTest){batchSources();log("PASS");return;}
+            if(noticeTest){updateNotices();log("PASS");return;}
             if(lockedTest){lockedSources();log("PASS");return;}
             if(feedTest){subscriptions();log("PASS");return;}
             if(focusTest){audioFocus();log("PASS");return;}

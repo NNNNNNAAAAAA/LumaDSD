@@ -24,11 +24,14 @@ final class Updates {
     }
     String source(){return mirror(GITEE_REPO).isEmpty()?"GitHub":"GitHub → Gitee";}
     final Main ui;
-    private boolean checking,downloading,waiting;
+    private boolean checking,downloading,waiting,manualCheck;
     private int generation;
     private String ready;
+    private Release pending;
+    private final Reader reader;
     private final boolean previewBuild;
-    Updates(Main activity){ui=activity;previewBuild=current().contains("-");}
+    Updates(Main activity){this(activity,Updates::read);}
+    Updates(Main activity,Reader reader){ui=activity;this.reader=reader;previewBuild=current().contains("-");}
     boolean testing(){return ui.prefs.getBoolean("testUpdates",previewBuild);}
     String channel(){return testing()?"测试版":"正式版";}
     void channel(boolean test){
@@ -39,7 +42,7 @@ final class Updates {
         }
         if(downloading){ui.message("下载完成后再切换更新渠道");return;}
         generation++;
-        checking=false;ready=null;waiting=false;
+        checking=false;pending=null;ready=null;waiting=false;
         ui.prefs.edit().putBoolean("testUpdates",test).remove("lastCheck").apply();
         ui.message(test?"已切换到测试版，可能包含不稳定功能":
             current().contains("-")?"已切回正式版，将等待更新的正式版，不会降级":"已切换到正式版");
@@ -153,34 +156,72 @@ final class Updates {
         try{return ui.getPackageManager().getPackageInfo(ui.getPackageName(),0).versionName;}
         catch(Exception e){throw new IllegalStateException(e);}
     }
+    void autoChanged(boolean enabled){
+        if(enabled)check(false);
+        else if(!manualCheck){
+            generation++;checking=false;pending=null;
+            prompt();
+        }
+    }
+    private final Runnable automatic=new Runnable(){
+        public void run(){
+            if(!visible())return;
+            check(false);
+            ui.timer.postDelayed(this,3600000L);
+        }
+    };
+    // Let the previous window finish closing before presenting the next automatic notice.
+    private final Runnable deliver=this::deliver;
+    void prompt(){
+        ui.timer.removeCallbacks(deliver);
+        if(visible())ui.timer.postDelayed(deliver,350);
+    }
+    private void deliver(){
+        if(!visible()||!ui.hasWindowFocus()||downloading||waiting||ready!=null||
+            ui.online!=null&&ui.online.applyingUpdate())return;
+        if(pending!=null)showRelease();
+        else if(ui.online!=null)ui.online.showPending();
+    }
+    private void showRelease(){
+        Release r=pending;
+        pending=null;
+        int request=generation;
+        new LumaDialog(ui).setTitle("发现"+(r.version.contains("-")?"测试版 ":"正式版 ")+r.version)
+            .setMessage("LumaDSD "+current()+" → "+r.version+"\n"+Variant.NAME+"  ·  "+
+                String.format(Locale.ROOT,"%.1f MB",r.bytes/1e6)+"\n下载后将验证文件和签名，由系统确认安装。")
+            .setNegativeButton("稍后",null).setPositiveButton("立即更新",(d,i)->{if(request==generation)download(r);}).show();
+        checked(System.currentTimeMillis());
+    }
+    private void checked(long time){ui.prefs.edit().putLong("lastCheck",time).apply();}
     void check(boolean manual){
-        long now=System.currentTimeMillis();
-        if(checking||downloading){if(manual)ui.message("正在检查或下载更新");return;}
-        if(!manual&&(!ui.prefs.getBoolean("autoCheck",true)||now-ui.prefs.getLong("lastCheck",0)<86400000L))return;
-        if(!manual)ui.prefs.edit().putLong("lastCheck",now).apply();
-        checking=true;
+        if(downloading||waiting||ready!=null){if(manual)ui.message("正在下载或安装更新");return;}
+        if(checking){if(manual){manualCheck=true;ui.message("正在检查更新");}return;}
+        if(pending!=null){if(manual&&visible())showRelease();else prompt();return;}
+        if(!manual&&(!ui.prefs.getBoolean("autoCheck",true)||
+            !SourceFeed.due(System.currentTimeMillis(),ui.prefs.getLong("lastCheck",0))))return;
+        checking=true;manualCheck=manual;
         int request=++generation;
         boolean test=testing();
         if(manual)ui.message("正在检查更新 · "+channel());
         new Thread(()->{
             try{
-                Release r=latest(test,GITEE_REPO,Updates::read);
+                Release r=latest(test,GITEE_REPO,reader);
                 ui.runOnUiThread(()->{
-                    if(request!=generation)return;
+                    if(request!=generation||ui.isFinishing()||ui.isDestroyed())return;
                     checking=false;
-                    if(!visible())return;
                     if(compare(r.version,current())<=0){
-                        if(manual)ui.message(!test&&current().contains("-")?"正式版暂未追上当前测试版，不会降级":channel()+"渠道暂无更新 · "+current());
+                        checked(System.currentTimeMillis());
+                        if(manualCheck&&visible())ui.message(!test&&current().contains("-")?"正式版暂未追上当前测试版，不会降级":channel()+"渠道暂无更新 · "+current());
                         return;
                     }
-                    new LumaDialog(ui).setTitle("发现"+(r.version.contains("-")?"测试版 ":"正式版 ")+r.version)
-                        .setMessage(Variant.NAME+"  ·  "+String.format(Locale.ROOT,"%.1f MB",r.bytes/1e6)+"\n下载后将验证文件和签名，由系统确认安装。")
-                        .setNegativeButton("稍后",null).setPositiveButton("下载",(d,i)->{if(request==generation)download(r);}).show();
+                    pending=r;
+                    if(manualCheck&&visible())showRelease();else prompt();
                 });
             }catch(Exception e){ui.runOnUiThread(()->{
-                if(request!=generation)return;
+                if(request!=generation||ui.isFinishing()||ui.isDestroyed())return;
                 checking=false;
-                if(manual&&visible())ui.message("无法获取"+channel()+"更新，请检查网络连接");
+                if(!manualCheck)checked(System.currentTimeMillis()-SourceFeed.DAY+3600000L);
+                if(manualCheck&&visible())ui.message("无法获取"+channel()+"更新，请检查网络连接");
             });}
         },"release-check").start();
     }
@@ -223,14 +264,21 @@ final class Updates {
                 if(!part.renameTo(ApkProvider.file(ui)))throw new IOException();
                 ui.runOnUiThread(()->{downloading=false;ready=r.version;if(visible())install();});
             }catch(Exception e){ui.runOnUiThread(()->{
-                downloading=false;if(visible())ui.message("下载或校验失败，未安装更新");
+                downloading=false;if(visible())ui.message("下载或校验失败，未安装更新");prompt();
             });}
             finally{part.delete();}
         },"apk-download").start();
     }
     void resume(){
+        ui.timer.removeCallbacks(automatic);
+        ui.timer.postDelayed(automatic,2600);
+        prompt();
         if(waiting){waiting=false;if(!ui.getPackageManager().canRequestPackageInstalls()){ready=null;return;}}
         if(ready!=null)install();
+    }
+    void pause(){
+        ui.timer.removeCallbacks(automatic);
+        ui.timer.removeCallbacks(deliver);
     }
     private void install(){
         try{
@@ -242,6 +290,6 @@ final class Updates {
             ready=null;
             ui.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(ApkProvider.uri(ui),ApkProvider.APK)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        }catch(Exception e){ready=null;waiting=false;ui.message("请在系统设置中允许安装应用，或前往 GitHub 下载");}
+        }catch(Exception e){ready=null;waiting=false;ui.message("请在系统设置中允许安装应用，或前往 GitHub 下载");prompt();}
     }
 }

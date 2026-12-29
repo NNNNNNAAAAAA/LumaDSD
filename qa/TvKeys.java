@@ -521,8 +521,16 @@ public class TvKeys extends Instrumentation {
         JSONObject row=chart.tracks.getJSONObject(0);
         check(chart.tracks.length()==1&&row.getString("artist").equals("One / Two")&&row.getString("album").equals("LP"),"chart metadata");
         check(row.getJSONObject("musicInfo").getString("source").equals("wy")&&!chart.more,"platform mapping");
-        JSONObject kw=new JSONObject("{'abslist':[{'SONGNAME':'A&nbsp;B','ARTIST':'One','MUSICRID':'MUSIC_456'}]}");
+        JSONObject kw=new JSONObject("{'abslist':[{'SONGNAME':'A&nbsp;B','ARTIST':'One','MUSICRID':'MUSIC_456',DURATION:'201',song_duration:10}]}");
         JSONObject k=new PlatformCatalog("kw",true,1,kw).tracks.getJSONObject(0);
+        check(k.getJSONObject("musicInfo").getInt("duration")==201,"search duration");
+        JSONObject board=new JSONObject("{musiclist:[{name:'Song',musicrid:'MUSIC_123',duration:'42',song_duration:'189'}]}");
+        check(new PlatformCatalog("kw",false,1,board).tracks.getJSONObject(0).getJSONObject("musicInfo").getInt("duration")==189,"chart duration");
+        board.getJSONArray("musiclist").getJSONObject(0).remove("song_duration");
+        PlatformCatalog albumRows=new PlatformCatalog();
+        albumRows.append("kw",false,board.getJSONArray("musiclist"),0,1);
+        check(albumRows.tracks.getJSONObject(0).getJSONObject("musicInfo").getInt("duration")==42,"album duration");
+        check(!new PlatformCatalog("kw",false,1,board).tracks.getJSONObject(0).getJSONObject("musicInfo").has("duration"),"chart age ignored");
         check(k.getString("title").equals("A B")&&k.getString("id").equals("kw:456"),"artist search mapping");
         JSONObject tx=new JSONObject("{songlist:[{data:{songmid:'abc',songid:9,songname:'Song',singer:[{name:'Singer'}]}}]}");
         check(new PlatformCatalog("tx",false,1,tx).tracks.getJSONObject(0).getJSONObject("musicInfo").getInt("songId")==9,"QQ IDs");
@@ -873,6 +881,51 @@ public class TvKeys extends Instrumentation {
         ui(()->{m.focusChanged(android.media.AudioManager.AUDIOFOCUS_GAIN);check(m.song==null,"no focus autoplay");});
         log("Manual resume and focus loss OK");
     }
+    void autoQuality(SharedPreferences sources)throws Exception{
+        String id="web-auto";
+        sources.edit().putString(id,"QA").putString("kind."+id,"LX").putString("rev."+id,"auto1").commit();
+        String script="lx.on('request',({source,info})=>{const r=info.lumaRoute,t=info.type,n=info.musicInfo.songmid;"+
+            "if(t==='flac'&&['miss','offline','denied','limited'].includes(n)){r.report('wy',n);throw Error(n)}"+
+            "if(r.skip.includes('wy'))throw Error('skip');r.report('wy','ok');return 'https://example.org/'+n+'/'+t});"+
+            "lx.send('inited',{lumaRoutes:true,defaultQuality:'flac',sources:{"+
+            "tx:{actions:['musicUrl'],qualitys:['128k','flac','320k']},wy:{actions:['musicUrl'],qualitys:['flac','128k']}}})";
+        JSONObject data=PluginService.run(host,script,new JSONObject().put("op","init"),q->null).put("script",script);
+        java.util.Map<String,String> paths=new java.util.HashMap<>();
+        try(android.database.sqlite.SQLiteDatabase db=host.openOrCreateDatabase("sources.db",0,null)){
+            String sql="INSERT INTO payload VALUES(?,?,?)";
+            db.execSQL(sql,new Object[]{id,"",data.toString()});
+            for(String n:new String[]{"miss","offline","fail","ok","denied","limited","cancel","forbidden","low"}){
+                JSONObject item=SourceFormat.lx(n.equals("low")?"wy":"tx",new JSONObject().put("songmid",n));
+                paths.put(n,SourceFormat.path(item));db.execSQL(sql,new Object[]{id,paths.get(n),item.toString()});
+            }
+        }
+        java.util.List<String> opened=new java.util.ArrayList<>();
+        okhttp3.OkHttpClient mock=new okhttp3.OkHttpClient.Builder().followRedirects(false).addInterceptor(chain->
+            new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .message("test").code(200).body(okhttp3.ResponseBody.create(okhttp3.MediaType.parse("audio/mpeg"),"sample")).build()).build();
+        Online test=new Online(m,url->{throw new IOException();},(url,access,session)->{
+            String level=url.substring(url.lastIndexOf('/')+1);opened.add(level);
+            if(url.contains("/cancel/")){session.cancel();throw new IOException();}
+            if(url.contains("/forbidden/"))throw new ReadAhead.Permanent("403");
+            if((url.contains("/fail/")||url.contains("/low/"))&&!level.equals("128k"))throw new IOException();
+            return new WebAudio(mock,new okhttp3.Request.Builder().url(url).build(),h->{},session);
+        });
+        try{
+            WebAudio.Provider provider=test.library(id).online;
+            for(String name:new String[]{"ok","miss","fail","low","cancel","forbidden","denied","offline","offline","limited"}){
+                opened.clear();
+                boolean stop=java.util.Arrays.asList("cancel","forbidden","denied","limited").contains(name);
+                try(WebAudio w=provider.open(paths.get(name),new WebAudio.Session())){
+                    check(!stop&&w.origin.startsWith("网易云"),"actual platform "+name);
+                    String expected=name.equals("ok")?"[flac]":name.equals("fail")?"[flac, 320k, 128k]":name.equals("low")?"[flac, 128k]":"[320k]";
+                    check(opened.toString().equals(expected),"order "+name+opened);
+                    check(name.equals("ok")?!w.origin.contains("320k")&&!w.origin.contains("128k"):w.origin.contains("自动降级")&&w.reason.contains(opened.get(opened.size()-1)),"status "+name);
+                }catch(IOException e){check(stop&&opened.size()<=1,"unexpected failure "+name+opened);}
+            }
+            check(!sources.contains("quality."+id),"no persisted downgrade");
+        }finally{test.close();}
+        log("Automatic quality, route isolation and open failures OK");
+    }
     void standardQuality()throws Exception{
         host=getTargetContext();
         check(host.getPackageName().equals(Main.PHONE?"net.lumadsd.touch":"net.lumadsd.keys"),"isolated test package");
@@ -902,10 +955,14 @@ public class TvKeys extends Instrumentation {
         }
         m=(Main)startActivitySync(new Intent(host,Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         until(()->m.resumed&&!m.loading,"launch");
+        autoQuality(sources);
+        ui(()->m.play(queue,0));
+        until(()->m.song==null&&!m.standardButton.isShown()&&m.source.getText().toString().contains("128k"),"automatic standard attempt");
+        sources.edit().putString(setting,"flac").commit();
         ui(()->m.play(queue,0));
         until(()->m.song==null&&m.standardButton.isShown()&&m.standardButton.getWidth()>0,"standard option");
-        check(m.source.getText().toString().contains("自动")&&m.play.getText().equals("重试"),"wait for explicit selection");
-        check(m.format.getText().toString().contains("128 kbps")&&!sources.contains(setting),"preview bitrate");
+        check(m.source.getText().toString().contains("普通无损")&&m.play.getText().equals("重试"),"wait for explicit selection");
+        check(m.format.getText().toString().contains("128 kbps")&&"flac".equals(sources.getString(setting,"")),"preview bitrate");
         Library original=m.queueLib;
         if(!Main.PHONE){
             ui(()->m.play.requestFocusFromTouch());
@@ -914,9 +971,9 @@ public class TvKeys extends Instrumentation {
             key(KeyEvent.KEYCODE_DPAD_UP);key(KeyEvent.KEYCODE_DPAD_CENTER);
         }else ui(()->m.standardButton.performClick());
         until(()->m.song==null&&!m.standardButton.isShown()&&m.source.getText().toString().contains("普通音质"),"manual standard attempt");
-        check(!m.source.getText().toString().contains("无损")&&!sources.contains(setting)&&m.queueLib==original,"no quality leak");
+        check(!m.source.getText().toString().contains("无损")&&"flac".equals(sources.getString(setting,""))&&m.queueLib==original,"no quality leak");
         ui(()->m.play.performClick());
-        until(()->m.standardButton.isShown()&&m.source.getText().toString().contains("自动"),"original retry");
+        until(()->m.standardButton.isShown()&&m.source.getText().toString().contains("普通无损"),"original retry");
         sources.edit().putString(setting,"flac").commit();
         ui(()->m.step(1));
         until(()->m.index==1&&m.standardButton.isShown()&&m.source.getText().toString().contains("普通无损"),"next song");

@@ -72,17 +72,20 @@ final class PlatformCatalog {
             default:throw new IOException();
         }
         if(rows==null){if(find&&total==0)return;throw new IOException();}
-        append(key,find,rows,0,find?PAGE:200);
+        append(key,find,rows,0,find?PAGE:200,!find);
         if(!find&&tracks.length()==0)throw new IOException();
         more=find&&page<100&&rows.length()>=PAGE&&(total<0||total>PAGE*page);
     }
     void append(String key,boolean find,JSONArray rows,int start,int limit)throws Exception{
+        append(key,find,rows,start,limit,false);
+    }
+    private void append(String key,boolean find,JSONArray rows,int start,int limit,boolean chart)throws Exception{
         Set<String> seen=new HashSet<>();
         for(int i=start;i<Math.min(rows.length(),start+limit);i++){
             JSONObject row=rows.optJSONObject(i);
             if(row==null)continue;
             try{
-                JSONObject t=track(key,find,row);
+                JSONObject t=track(key,find,row,chart);
                 if(t!=null&&seen.add(t.getString("id")))tracks.put(t);
             }catch(JSONException ignored){}
         }
@@ -110,7 +113,7 @@ final class PlatformCatalog {
         }
         return String.join(" / ",names);
     }
-    private static JSONObject track(String key,boolean find,JSONObject s)throws Exception{
+    private static JSONObject track(String key,boolean find,JSONObject s,boolean chart)throws Exception{
         JSONObject info=new JSONObject().put("source",key),ids=new JSONObject();
         String title,artist,album="",albumId="";
         Object mid;
@@ -126,7 +129,10 @@ final class PlatformCatalog {
             case "kw":
                 title=find?s.optString("SONGNAME",s.optString("NAME")):s.optString("name",s.optString("songname"));
                 mid=s.optString(find?"MUSICRID":"musicrid",s.optString("id")).replaceFirst("^MUSIC_","");
-                if(s.optInt(find?"DURATION":"duration")>0)info.put("duration",s.optInt(find?"DURATION":"duration"));
+                // Chart duration counts time on the chart, not audio seconds.
+                int seconds=s.optInt(find?"DURATION":"song_duration");
+                if(!find&&!chart&&seconds<=0)seconds=s.optInt("duration");
+                if(seconds>0)info.put("duration",seconds);
                 artist=clean(s.optString(find?"ARTIST":"artist",""));album=s.optString(find?"ALBUM":"album","");
                 albumId=identifier(s.optString(find?"ALBUMID":"albumid",s.optString("albumId")));
                 String[] parts=artist.split("&");

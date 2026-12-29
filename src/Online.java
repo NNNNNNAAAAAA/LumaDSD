@@ -748,7 +748,6 @@ final class Online {
         info.setSingleLine(false);m.add(form,info,-1,-2,0);
         AlertDialog dlg=new LumaDialog(m).setTitle(paste?"粘贴内容":"从链接导入").setView(scroll)
             .setNegativeButton("取消",null).setPositiveButton("获取预览",null).create();
-        dlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dlg.show();
         Button next=dlg.getButton(AlertDialog.BUTTON_POSITIVE);
         next.setEnabled(false);
@@ -949,7 +948,6 @@ final class Online {
         if(skip!=null)builder.setNeutralButton("跳过此项",(d,i)->skip.run());
         if(cancel!=null)builder.setOnCancelListener(d->cancel.run());
         AlertDialog dlg=builder.create();
-        dlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dlg.setOnDismissListener(d->password.setText(""));
         dlg.show();
         Button submit=dlg.getButton(AlertDialog.BUTTON_POSITIVE);

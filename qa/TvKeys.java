@@ -1162,6 +1162,12 @@ public class TvKeys extends Instrumentation {
         ByteArrayOutputStream out=new ByteArrayOutputStream();out.write(salt);out.write(iv);out.write(c.doFinal(data.getBytes("UTF-8")));
         return "LUMA-ENC/1:"+java.util.Base64.getEncoder().encodeToString(out.toByteArray());
     }
+    void checkCapture(){
+        for(View root:android.view.inspector.WindowInspector.getGlobalWindowViews()){
+            WindowManager.LayoutParams params=(WindowManager.LayoutParams)root.getLayoutParams();
+            check((params.flags&WindowManager.LayoutParams.FLAG_SECURE)==0,"screen capture blocked");
+        }
+    }
     EditText passwordInput() {
         for(View root:android.view.inspector.WindowInspector.getGlobalWindowViews()){
             View focus=root.findFocus();
@@ -1181,6 +1187,8 @@ public class TvKeys extends Instrumentation {
                 EditText field=passwordInput();
                 if(field==null||!field.isEnabled()||previousError&&passwordError(field).isEmpty())return;
                 if(previousError)check(passwordError(field).contains("密码不正确"),"unexpected first error: "+passwordError(field));
+                checkCapture();
+                check(field.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod,"masked password");
                 check(!field.isSaveEnabled()&&field.length()==0,"no restored secret");
                 field.setText(value);done[0]=true;
             });
@@ -1233,6 +1241,7 @@ public class TvKeys extends Instrumentation {
                 if(!(focus instanceof EditText))continue;
                 EditText text=(EditText)focus;
                 if(!String.valueOf(text.getHint()).contains(paste?"粘贴脚本":"坚果云"))continue;
+                checkCapture();
                 check(!text.isSaveEnabled()&&text.getMaxLines()>1,"multiline, no saved links");
                 text.setText(value);
                 return;

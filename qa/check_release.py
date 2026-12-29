@@ -5,7 +5,10 @@ from xml.etree import ElementTree
 import argparse,hashlib,os,sys,re,subprocess
 args=argparse.ArgumentParser(description=__doc__)
 args.add_argument('--previous',help='Check the package, version and signing certificate against a previous release in dist')
-previous=args.parse_args().previous
+args.add_argument('--unsigned',action='store_true',help='Check the unsigned ARM artifacts before local signing')
+options=args.parse_args()
+previous=options.previous
+if previous and options.unsigned:args.error('Upgrade checks require signed APKs')
 def version_key(value):
     numbers,sep,rc=value.partition('-rc.')
     return (*map(int,numbers.split('.')),not sep,int(rc or 0))
@@ -41,7 +44,8 @@ for f in subprocess.check_output(['git','ls-files','-z'],cwd=root).decode().spli
         sys.exit('Refusing to release: '+f)
     scan(f,(root/f).read_bytes())
 for name,abi in [('tv32','armeabi-v7a'),('tv64','arm64-v8a'),('mobile64','arm64-v8a')]:
-    p=dist/f'LumaDSD-{name}-{version}.apk'
+    suffix='-unsigned' if options.unsigned else ''
+    p=dist/f'LumaDSD-{name}{suffix}-{version}.apk'
     with ZipFile(p) as z:
         native={f for f in z.namelist() if f.endswith('.so')}
         if native!={f'lib/{abi}/libluma.so',f'lib/{abi}/libffmpeg.so',f'lib/{abi}/libsource.so'}:sys.exit('Wrong ABI: '+name)
@@ -68,4 +72,4 @@ for name,abi in [('tv32','armeabi-v7a'),('tv64','arm64-v8a'),('mobile64','arm64-
     digest=hashlib.sha256(p.read_bytes()).hexdigest()
     checks.append(digest+'  '+p.name)
     print(p.name,abi,digest)
-(dist/'SHA256SUMS.txt').write_text('\n'.join(checks)+'\n',encoding='utf-8')
+(dist/('UNSIGNED-SHA256SUMS.txt' if options.unsigned else 'SHA256SUMS.txt')).write_text('\n'.join(checks)+'\n',encoding='utf-8')

@@ -13,6 +13,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
+exe = '.exe' if os.name == 'nt' else ''
 sdk = Path(os.environ['ANDROID_HOME'])
 bt = sdk/'build-tools'/'36.0.0'
 jar = sdk/'platforms'/'android-36'/'android.jar'
@@ -49,13 +50,13 @@ def package(tmp, name, xml, sources, resources=(), assets=()):
     run('java','-Xmx320m','-cp',bt/'lib'/'d8.jar','com.android.tools.r8.D8','--min-api','26',
         '--thread-count','3','--lib',jar,'--classpath','local/combined.jar','--output',tmp,tmp/'qa.jar')
     base = tmp/'check.apk'
-    run(bt/'aapt2.exe','link','-I',jar,'--manifest',tmp/'AndroidManifest.xml','-o',base,*resources)
+    run(bt/('aapt2'+exe),'link','-I',jar,'--manifest',tmp/'AndroidManifest.xml','-o',base,*resources)
     with ZipFile(base,'a',ZIP_DEFLATED) as z:
         z.write(tmp/'classes.dex','classes.dex')
         z.write('local/dex/classes.dex','classes2.dex')
         for src, dst in assets:
             z.write(src,dst)
-    run(bt/'zipalign.exe','-f','-P','16','4',base,tmp/'aligned.apk')
+    run(bt/('zipalign'+exe),'-f','-P','16','4',base,tmp/'aligned.apk')
     dest = Path('local')/('check-'+name+'.apk')
     run('java','-jar',bt/'lib'/'apksigner.jar','sign','--ks','local/debug.jks',
         '--ks-pass','pass:android','--out',dest,tmp/'aligned.apk')

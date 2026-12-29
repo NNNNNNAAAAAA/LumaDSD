@@ -279,7 +279,13 @@ Android 14 以上可在兼容 USB DAC 上请求位完美混音器，或尝试实
 
 ## 构建
 
-Windows、PowerShell 7、Python 3、JDK 21、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 30.0.16248370。先设置 JAVA_HOME、ANDROID_HOME，并将 Python 放入 PATH。
+优先在 Codex Cloud 的 Linux x86_64 环境中检出目标提交，确认工作区干净后执行 `python3 qa/cloud.py`。准备下方工具链并确保 Python 3 也可用 `python` 调用。脚本运行读写测试、编译三个未签名 ARM 包、执行 JVM 测试并核对产物。无需提供签名密钥。
+
+有可用的 KVM、Android Emulator、平台工具、FFmpeg 和 Android 35 Google APIs x86_64 镜像时，脚本还会启动临时静音模拟器测试遥控器和触屏操作。出现 `SKIPPED emulator` 表示这项测试没有执行。HDMI 和功放的实际输出仍需在实机验证。
+
+从可信的构建会话取回 `dist/LumaDSD-unsigned-*.zip`，核对提交号和下载摘要，解压到空目录。在本机相同提交下准备好已校验的依赖，运行 `./sign-cloud.ps1 -Folder <目录> -VerifyOnly` 检查安装包。正式签名时按下文设置本机环境变量并去掉 `-VerifyOnly`，再做升级检查。
+
+本机可使用 Windows 或 Linux x86_64、PowerShell 7、Python 3、JDK 21、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 30.0.16248370。先设置 JAVA_HOME、ANDROID_HOME，并将 Python 放入 PATH。Linux 还需要 unzip。
 
 ```powershell
 .\build.ps1 -Dependencies

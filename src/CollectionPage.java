@@ -126,7 +126,7 @@ final class CollectionPage extends LinearLayout {
             }else m.play(shown,i);
         });
         list.setOnItemLongClickListener((v,row,i,id)->options(i));
-        list.setOnKeyListener((v,key,e)->key==KeyEvent.KEYCODE_DPAD_RIGHT&&e.getAction()==KeyEvent.ACTION_DOWN&&options(list.getSelectedItemPosition()));
+        list.setOnKeyListener((v,key,e)->artistList()&&key==KeyEvent.KEYCODE_DPAD_RIGHT&&e.getAction()==KeyEvent.ACTION_DOWN&&options(list.getSelectedItemPosition()));
         list.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> v,View row,int pos,long id){paint();}
             public void onNothingSelected(AdapterView<?> v){paint();}
@@ -371,6 +371,7 @@ final class CollectionPage extends LinearLayout {
     boolean artistList(){return state.type==ARTISTS;}
     boolean scoped(){return state.tile!=null||artistList()||state.artist!=null||state.anchor!=null||Index.FAV.equals(state.playlist);}
     void render(boolean restore){
+        if(m.tv!=null)m.tv.clearMore();
         m.styleDiscovery();
         styleTabs();rows.clear();shown.clear();
         if(!restore&&m.tv!=null)m.tv.reset();
@@ -551,6 +552,7 @@ final class CollectionPage extends LinearLayout {
             boolean track=r.action==null;
             boolean performer=r.artist!=null,star=performer&&artists.saved.containsKey(r.artist);
             more.setText(performer?star?"★":"☆":track?"⋯":"›");more.setClickable(track||performer);
+            more.setTag(track?TvNavigation.MORE:null);
             more.setTextColor(star?Main.PEACH:Main.MUTED);
             more.setContentDescription(performer?(star?"取消收藏":"收藏")+r.label:track?r.label+" 的歌曲选项":null);
             more.setTextSize(0,m.px(state.exclusions?14:21));

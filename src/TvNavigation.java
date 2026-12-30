@@ -10,6 +10,11 @@ import android.widget.TextView;
 
 /** TV only. Moving between the two panes never changes the playback queue. */
 final class TvNavigation {
+    static final Object MORE=new Object();
+    // Keep ListView's selection and scroll anchor while the row action is highlighted.
+    private TextView more;
+    private Object moreItem;
+    private int moreColor;
     private final Main m;
     private final ViewGroup header;
     private final TextView libraryButton,queueButton;
@@ -28,6 +33,7 @@ final class TvNavigation {
         // These touch targets duplicate labeled buttons and have no D-pad indicator.
         for(View v:new View[]{m.sleeve,m.title,m.format,m.stamp})v.setFocusable(false);
         m.background.getViewTreeObserver().addOnGlobalFocusChangeListener((old,next)->{
+            clearMore();
             if(shortcut!=null&&!shortcut.hasFocus())shortcut=null;
             update();
         });
@@ -56,7 +62,29 @@ final class TvNavigation {
         return r.action==null?r.cover.key():r.label+"\n"+r.caption;
     }
     void reset(){
+        clearMore();
         shortcut=null;savedList=null;savedItem=null;
+    }
+    private TextView rowMore(ListView list){
+        View row=list.getSelectedView();
+        TextView button=row==null?null:row.findViewWithTag(MORE);
+        return button!=null&&button.isShown()&&button.isClickable()?button:null;
+    }
+    private boolean focusMore(ListView list){
+        more=rowMore(list);
+        if(more==null)return false;
+        moreItem=list.getSelectedItem();
+        moreColor=more.getCurrentTextColor();
+        more.setBackground(m.bg(Main.PEACH,0));
+        more.setTextColor(Main.INK);
+        update();
+        return true;
+    }
+    void clearMore(){
+        if(more==null)return;
+        more.setBackground(null);
+        more.setTextColor(moreColor);
+        more=null;moreItem=null;
     }
     boolean canFocusFiles(){
         return !lyrics()&&!m.shelf.browsing()&&!m.playerPanel.hasFocus()&&!m.sources.hasFocus()&&shortcut==null;
@@ -101,6 +129,7 @@ final class TvNavigation {
         return jumpTo(p==null?m.setting:p.inQueue()?queueButton:p.discovering()?m.discoverButton:libraryButton);
     }
     boolean back(){
+        if(more!=null){clearMore();update();return true;}
         if(m.playerPanel.hasFocus())return restore();
         if(m.sources.hasFocus()&&!m.sources.online())return restore();
         CollectionPage p=collection();
@@ -129,8 +158,26 @@ final class TvNavigation {
         View focus=m.getCurrentFocus();
         CollectionPage p=collection();
         boolean moved=false;
-        if(key==KeyEvent.KEYCODE_DPAD_RIGHT&&p==null&&!lyrics()&&rightList().hasFocus()){
-            remember();moved=m.sources.focusTab();
+        if(more!=null){
+            TextView target=more;
+            boolean current=rightList().hasFocus()&&rowMore(rightList())==target&&rightList().getSelectedItem()==moreItem;
+            clearMore();update();
+            if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_NUMPAD_ENTER){
+                consumed=key;
+                if(current)target.performClick();
+                return true;
+            }
+            if(key==KeyEvent.KEYCODE_DPAD_LEFT){consumed=key;return true;}
+            if(key==KeyEvent.KEYCODE_DPAD_RIGHT&&current){
+                if(p!=null)moved=jumpTo(p.strip.isShown()?p.activeTab():p.back);
+                else {remember();moved=m.sources.focusTab();}
+            }
+        }
+        if(!moved&&key==KeyEvent.KEYCODE_DPAD_RIGHT&&!lyrics()&&rightList().hasFocus()){
+            moved=focusMore(rightList());
+            if(!moved&&p==null){remember();moved=m.sources.focusTab();}
+        }else if(key==KeyEvent.KEYCODE_DPAD_UP&&p!=null&&shortcut!=null&&shortcut!=header&&shortcut.hasFocus()){
+            moved=menu(p);
         }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_UP){
             moved=m.setting.requestFocus();
         }else if(m.sources.hasFocus()&&key==KeyEvent.KEYCODE_DPAD_DOWN&&(m.sources.online()||m.servers.open())){
@@ -172,17 +219,19 @@ final class TvNavigation {
         CollectionPage p=collection();
         String destination=lyrics()?"歌词":p==null?"文件列表":p.inQueue()?"队列":p.discovering()?"发现":"曲库";
         String text;
-        if(player)text=m.bar.hasFocus()?"播放进度    ← → 调整    ↑ 顶部菜单    ↓ 播放按钮    返回键回到"+destination:
+        if(more!=null)text="确认键打开歌曲选项    ← 回到歌曲    → "+(p==null?"音源栏":p.strip.isShown()?"分类栏":"工具栏")+"    再按 ↑ 到顶部菜单";
+        else if(player)text=m.bar.hasFocus()?"播放进度    ← → 调整    ↑ 顶部菜单    ↓ 播放按钮    返回键回到"+destination:
             m.standardButton.hasFocus()?"确认仅本曲用普通音质    ↑ 顶部菜单    ↓ 重试    返回键回到"+destination:
             m.play.hasFocus()&&m.standardButton.isShown()?"确认按原音质重试    ↑ 仅这首用普通音质    返回键回到"+destination:
             m.play.hasFocus()?"播放控制    ↑ 进度条    再按 ↑ 到顶部菜单    返回键回到"+destination:
             "播放控制    方向键选择    确认键操作    返回键回到"+destination;
         else if(header.hasFocus())text="顶部菜单    ← → 选择    确认键打开"+(shortcut!=null?"    ↓ 回到原位置":"");
+        else if(shortcut!=null&&shortcut.hasFocus()&&p!=null&&!p.discovering())text="← → 选择    确认键打开    ↑ 顶部菜单    ↓ 回到原位置";
         else if(lyrics())text=m.lyrics.list.hasFocus()?"歌词    ← 播放控制    确认键跳转    返回键回到列表":
             "歌词    ← → 选择    返回键回到列表";
         else if(m.sources.hasFocus())text="← → 选择音源    确认键切换    ↓ 浏览    ↑ 顶部菜单";
         else if(p==null&&m.servers.open()&&!m.sources.online())text="← 播放控制    → 切换音源    确认打开目录    长按确认管理    返回键到顶部菜单";
-        else if(p==null)text="← 播放控制    → 切换音源    "+(m.sources.online()?"长按确认打开歌曲选项    ":"")+
+        else if(p==null)text="← 播放控制    "+(m.sources.online()&&rightList().hasFocus()&&rowMore(rightList())!=null?"→ 选中 ⋯    再按 → 到音源栏    ":"→ 切换音源    ")+
             (m.sources.nested()?"返回键上一级":m.sources.online()?"返回键回到目录":!m.atRoot()?"返回键上一级    ← ↑ ↑ 顶部菜单":
                 m.servers.hasParent()?"返回键回到服务器目录":"返回键到顶部菜单");
         else if(p.discovering())text=p.discovery.cards.hasFocus()?"方向键选分类    确认查看歌曲    返回键回到分类栏":
@@ -192,7 +241,7 @@ final class TvNavigation {
         else if(p.search.hasFocus())text="搜索    确认键输入    返回键关闭输入";
         else if(!p.list.hasFocus())text="方向键选择    确认键打开    返回键上一级";
         else if(p.state.exclusions)text="确认键排除或恢复歌手    仅影响发现    返回键上一级";
-        else text="← 播放控制    "+(p.artistList()?"→ 收藏或取消收藏    ":p.shown.isEmpty()?"确认键打开    ":"→ 歌曲选项    ")+(p.atRoot()?"返回键到分类    再按返回到顶部菜单":
+        else text="← 播放控制    "+(p.artistList()?"→ 收藏或取消收藏    ":p.shown.isEmpty()?"确认键打开    ":"→ 选中 ⋯    ")+(p.atRoot()?"返回键到分类    再按返回到顶部菜单":
             "返回键上一级    ← ↑ ↑ 顶部菜单");
         m.hint.setText(text);m.hint.setTextColor(player?Main.PEACH:Main.MUTED);
     }

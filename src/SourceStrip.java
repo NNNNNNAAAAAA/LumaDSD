@@ -106,6 +106,7 @@ final class SourceStrip extends HorizontalScrollView {
             render();
         }
         void render(){
+            if(m.tv!=null)m.tv.clearMore();
             if(parent==null&&home!=null){
                 showHome(true);
                 home.list.setSelectionFromTop(position,offset);
@@ -153,6 +154,7 @@ final class SourceStrip extends HorizontalScrollView {
     boolean nested(){return page!=null&&(page.parent!=null||page.returnFiles);}
     static TextView moreButton(Main m){
         TextView more=m.text("⋯",22,Main.MINT);
+        more.setTag(TvNavigation.MORE);
         more.setGravity(Gravity.CENTER);more.setFocusable(false);
         return more;
     }

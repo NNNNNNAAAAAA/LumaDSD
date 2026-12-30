@@ -97,6 +97,7 @@ final class LxHome extends LinearLayout {
         b.getOnFocusChangeListener().onFocusChange(b,b.hasFocus());
     }
     private void load(){
+        if(m.tv!=null)m.tv.clearMore();
         hideKeyboard();cancel();
         tint(hot,query.isEmpty()&&!fresh);tint(newest,query.isEmpty()&&fresh);
         list.setAdapter(null);list.setOnItemClickListener(null);list.setOnItemLongClickListener(null);

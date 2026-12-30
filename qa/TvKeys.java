@@ -152,7 +152,7 @@ public class TvKeys extends Instrumentation {
     }
     void screenshot(String name)throws Exception{
         ui(()->{
-            try(FileOutputStream file=discoverTest?new FileOutputStream(new File(host.getExternalFilesDir(null),name+".png")):
+            try(FileOutputStream file=discoverTest||name.equals("song-options-focus")?new FileOutputStream(new File(host.getExternalFilesDir(null),name+".png")):
                     host.openFileOutput(name+".png",0)){
                 View v=m.background;
                 Bitmap b=Bitmap.createBitmap(v.getWidth(),v.getHeight(),Bitmap.Config.ARGB_8888);
@@ -275,13 +275,21 @@ public class TvKeys extends Instrumentation {
         ui(()->m.sources.focusTab());key(right);key(right);key(ok);
         until(()->m.sources.online()&&m.sources.actions.getCount()==3,"inline server");
         key(down);expect(m.sources.actions,"server actions");
+        int[] picked={-1};
         ui(()->{
             SourceStrip.Page charts=m.sources.results("目录");
             String[] labels=new String[60];java.util.Arrays.fill(labels,"分类\n标题");
-            charts.show(labels,n->charts.child("歌曲").show(new String[]{"标题\n艺人"},i->{}));
+            charts.show(labels,n->charts.child("歌曲").show(new String[]{"标题\n艺人"},i->picked[0]=-2,1,i->picked[0]=i));
         });
         row(m.sources.actions,32);int chartY=y(m.sources.actions);key(ok);
         until(()->m.sources.nested()&&m.sources.actions.getCount()==1,"inline tracks");
+        row(m.sources.actions,0);key(right);expect(m.sources.actions,"options without opening");
+        check(picked[0]==-1,"right triggered an action");
+        key(ok);check(picked[0]==0,"confirm must open options instead of playing");
+        key(right);key(right);until(()->m.sources.hasFocus(),"options to source strip");
+        key(up);expect(m.setting,"online top menu");
+        key(down);until(()->m.sources.hasFocus(),"online strip restore");
+        key(down);expect(m.sources.actions,"online song restore");
         key(back);same(m.sources.actions,32,chartY);
         ui(()->m.sources.open("web-demo"));
         until(()->m.sources.actions.getCount()==3,"return server");
@@ -314,6 +322,20 @@ public class TvKeys extends Instrumentation {
         until(()->!p.loading&&p.rows.size()==COUNT&&p.list.getChildCount()>0,"library");
         expect(p.list,"loaded into library");
         row(p.list,4218);int top=y(p.list);screenshot("songs");
+        key(right);same(p.list,4218,top);
+        ui(()->check(p.list.getSelectedView().findViewWithTag(TvNavigation.MORE).getBackground()!=null,"highlight dots"));
+        screenshot("song-options-focus");
+        key(left);same(p.list,4218,top);
+        ui(()->{
+            m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,right));
+            check(m.dispatchKeyEvent(new KeyEvent(0,0,KeyEvent.ACTION_DOWN,right,1)),"ignore held right");
+            m.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,right));
+        });
+        same(p.list,4218,top);key(left);
+        key(right);key(back);same(p.list,4218,top);
+        key(right);key(right);expect(p.tabs[0],"dots to category");
+        key(up);ui(()->check(focus().equals("曲库"),"dots to top menu"));
+        key(down);same(p.list,4218,top);
         key(left);expect(m.play,"play");screenshot("controls");
         key(back);same(p.list,4218,top);
         key(back);expect(p.tabs[0],"songs tab");screenshot("categories");
@@ -333,6 +355,8 @@ public class TvKeys extends Instrumentation {
         ui(()->{m.queue.addAll(p.shown.subList(0,200));m.index=12;m.showQueue();});
         until(()->!p.loading&&p.inQueue()&&p.rows.size()==200,"queue");
         row(p.list,149);int qy=y(p.list);
+        key(right);key(right);expect(p.back,"queue toolbar");
+        key(up);ui(()->check(focus().equals("播放队列"),"queue top via dots"));key(down);same(p.list,149,qy);
         key(left);key(up);key(up);ui(()->check(focus().equals("播放队列"),"queue menu"));key(down);same(p.list,149,qy);
         key(back);same(p.list,4218,top);
         ui(()->{
@@ -1800,7 +1824,15 @@ public class TvKeys extends Instrumentation {
         until(()->!p.loading&&p.shown.size()==3,"indexed songs");
         ui(()->p.search.setText("月下"));
         until(()->p.shown.size()==1,"library filter");
-        ui(()->p.options(0));chooseRow("查看专辑");
+        if(Main.PHONE)ui(()->p.options(0));
+        else{
+            row(p.list,0);
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
+            waitForIdleSync();
+            ui(()->check(m.hasWindowFocus()&&p.list.hasFocus()&&p.list.getSelectedView().findViewWithTag(TvNavigation.MORE).getBackground()!=null,"right must only select dots"));
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+        }
+        chooseRow("查看专辑");
         until(()->p.shown.size()==2&&p.shown.stream().allMatch(s->s.album.equals("试音")),"album view");
         key(KeyEvent.KEYCODE_BACK);
         until(()->p.shown.size()==1&&p.state.query.equals("月下"),"restore library search");

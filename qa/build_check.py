@@ -27,10 +27,13 @@ manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/androi
 keys_manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
  package="net.lumadsd.keys" android:versionCode="1" android:versionName="1.0.0-rc.1">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <application android:allowBackup="false" android:label="Luma navigation check"
     android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:icon="@drawable/icon">
   <activity android:name="net.lumadsd.tv.Main" android:screenOrientation="landscape" android:exported="false"/>
   <service android:name="net.lumadsd.tv.PluginService" android:isolatedProcess="true" android:process=":source" android:exported="false"/>
+  <service android:name="net.lumadsd.tv.FeedJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
  </application>
  <instrumentation android:name="net.lumadsd.tv.TvKeys" android:targetPackage="net.lumadsd.keys"/>
 </manifest>'''

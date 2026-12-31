@@ -61,10 +61,10 @@ final class SettingsPage extends MenuPage {
         toggle(library,"在线选曲优先本机和 SMB 无损","preferLibrary",true,()->
             m.prefs.edit().putBoolean("preferLibrary",!m.prefs.getBoolean("preferLibrary",true)).apply());
         toggle(library,"在线匹配专辑封面","covers",false,()->Covers.toggle(m));
-        toggle(library,"音源免询问访问公网","publicSourceAccess",false,()->{
+        toggle(library,"未订阅音源免询问访问公网","publicSourceAccess",false,()->{
             boolean value=!m.online.allowAll();
             m.prefs.edit().putBoolean("publicSourceAccess",value).apply();
-            m.message(value?"所有音源均可访问公网 HTTPS，可能发送搜索词和选曲信息":"已恢复逐个域名询问，保留单独授权");
+            m.message(value?"仅未订阅音源可免询问访问公网，订阅仍需逐个授权新域名":"已恢复逐个域名询问，保留单独授权");
         });
 
         LinearLayout app=group(right,"软件更新");

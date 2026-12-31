@@ -20,7 +20,7 @@ final class Online {
     private final SharedPreferences prefs;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile boolean closed;
-    private final SQLiteOpenHelper store;
+    private final SourceStore store;
     private String replacing;
     interface LinkReader{String get(String url)throws Exception;}
     interface AudioOpener{WebAudio open(String url,WebAudio.Access access,WebAudio.Session session)throws IOException;}
@@ -32,37 +32,48 @@ final class Online {
         this.opener=opener;
         this.m=m;download=reader;
         prefs=m.getSharedPreferences("sources",0);
-        store=new SQLiteOpenHelper(m.getApplicationContext(),"sources.db",null,1){
-            public void onCreate(SQLiteDatabase d){
-                d.execSQL("CREATE TABLE payload(source TEXT, path TEXT, data TEXT, PRIMARY KEY(source,path))");
-            }
-            public void onUpgrade(SQLiteDatabase d,int old,int now){}
-        };
+        store=new SourceStore(m);
+        screen=new java.lang.ref.WeakReference<>(this);
+        prefs.registerOnSharedPreferenceChangeListener(changes);
     }
-    void close(){closed=true;foreground(false);notices.clear();feedWorker.shutdownNow();worker.shutdownNow();store.close();}
-    private static final String[] FEED_KEYS={"feed.","digest.","version.","checked.","pending.","unlock.","locked."};
+    private static volatile java.lang.ref.WeakReference<Online> screen=new java.lang.ref.WeakReference<>(null);
+    static boolean playing(String id){
+        Online ui=screen.get();
+        Engine song=ui==null||ui.closed?null:ui.m.song;
+        return song!=null&&!song.cancelled&&id.equals(song.item.id);
+    }
+    private final SharedPreferences.OnSharedPreferenceChangeListener changes=(p,key)->{
+        if(closed||key==null)return;
+        if(key.startsWith("feed.")||key.startsWith("off."))schedule();
+        if(key.startsWith("request.")||key.startsWith("rev."))changed(key);
+    };
+    private void changed(String key){
+        if(key.startsWith("rev.")&&m.sources!=null)m.sources.refresh();
+        m.updates.prompt();
+    }
+    private void schedule(){FeedJob.schedule(m.getApplicationContext(),prefs);}
+    void close(){
+        closed=true;foreground(false);prefs.unregisterOnSharedPreferenceChangeListener(changes);
+        feedWorker.shutdownNow();worker.shutdownNow();store.close();
+    }
+    private static final String[] FEED_KEYS={"feed.","digest.","version.","checked.","pending.","unlock.","locked.","request."};
     private final ExecutorService feedWorker=Executors.newSingleThreadExecutor();
-    private final Set<String> checking=new HashSet<>(); // main thread only
-    private final Map<String,FeedNotice> notices=new LinkedHashMap<>();
-    private boolean applying;
-    boolean applyingUpdate(){return applying;}
-    private volatile boolean activeFeeds;
+    private boolean prompting;
+    boolean applyingUpdate(){return prompting;}
     private final Runnable scanFeeds=new Runnable(){
         public void run(){
             if(closed||!m.resumed)return;
-            long now=System.currentTimeMillis();
-            for(String key:prefs.getAll().keySet()){
-                if(!key.startsWith("feed."))continue;
-                String id=key.substring(5);
-                if(enabled(id)&&SourceFeed.due(now,prefs.getLong("checked."+id,0)))checkFeed(id,false);
+            boolean busy=false;
+            for(String id:store.due()){
+                if(playing(id))busy=true;
+                else checkFeed(id,false);
             }
-            m.timer.postDelayed(this,3600000L);
+            m.timer.postDelayed(this,busy?60000L:3600000L);
         }
     };
     void foreground(boolean active){
-        activeFeeds=active;
         m.timer.removeCallbacks(scanFeeds);
-        if(active)m.timer.postDelayed(scanFeeds,6500);
+        if(active){schedule();m.timer.postDelayed(scanFeeds,6500);}
     }
     private static void forgetFeed(SharedPreferences.Editor edit,String id){
         for(String key:FEED_KEYS)edit.remove(key+id);
@@ -72,7 +83,8 @@ final class Online {
         if(!subscribed(id))return "";
         String version=prefs.getString("version."+id,"");
         String state=prefs.getBoolean("locked."+id,false)?"待解锁":
-            prefs.getBoolean("pending."+id,false)?"有更新":prefs.contains("unlock."+id)?"已加密":"已订阅";
+            prefs.contains("request."+id)?"待授权":prefs.getBoolean("pending."+id,false)?"等待更新":
+            prefs.contains("unlock."+id)?"已加密":"已订阅";
         return state+(version.isEmpty()?"":" · "+version);
     }
     void feedMenu(String id){
@@ -82,7 +94,8 @@ final class Online {
             if(i==0){checkFeed(id,true);return;}
             if(i==1){link(id);return;}
             SharedPreferences.Editor edit=prefs.edit();
-            forgetFeed(edit,id);edit.apply();m.message("已取消订阅，当前音源仍可使用");open();
+            synchronized(SourceStore.class){forgetFeed(edit,id);edit.apply();}
+            m.message("已取消订阅，当前音源仍可使用");open();
         });
     }
     private boolean current(String id,String revision,String feed){
@@ -90,192 +103,58 @@ final class Online {
             Objects.equals(feed,prefs.getString("feed."+id,null));
     }
     void checkFeed(String id,boolean manual){
-        String feed=prefs.getString("feed."+id,null),revision=prefs.getString("rev."+id,"");
-        if(closed||feed==null)return;
+        if(closed||!subscribed(id))return;
         if(!enabled(id)){if(manual)m.message("请先启用音源");return;}
-        FeedNotice queued=notices.get(id);
-        if(!manual&&queued!=null&&queued.valid())return;
-        if(!checking.add(id)){if(manual)m.message("正在检查此音源");return;}
-        notices.remove(id);
         if(manual)m.message("正在检查音源更新…");
         feedWorker.execute(()->{
-            try{
-                if((!manual&&!activeFeeds)||!current(id,revision,feed)||!enabled(id))return;
-                String wire=download.get(Library.crypt(feed,false));
-                String wrapped=prefs.getString("unlock."+id,null);
-                if(!SourceEnvelope.locked(wire)){
-                    if(wrapped!=null)throw new SourceEnvelope.Problem("加密订阅返回了明文，已保留当前音源");
-                    compareFeed(id,revision,feed,manual,wire,null);
-                    return;
-                }
-                SourceEnvelope box=new SourceEnvelope(wire);
-                String plain=null;
-                if(wrapped!=null){
-                    try{plain=box.reopen(Library.crypt(wrapped,false));}
-                    catch(Exception changed){/* A rotated file key requires explicit consent. */}
-                }
-                if(plain!=null){compareFeed(id,revision,feed,manual,plain,wrapped);return;}
-                post(()->{
-                    if(!current(id,revision,feed)||!enabled(id))return;
-                    prefs.edit().putBoolean("locked."+id,true).remove("pending."+id).remove("checked."+id).apply();
-                    FeedNotice notice=new FeedNotice(id,revision,feed,box,null,null,null);
-                    if(manual&&m.resumed){
-                        acknowledged(Collections.singletonList(notice));
-                        unlock(box,notice.name(),(raw,key)->compareFeed(id,revision,feed,true,raw,key));
-                    }else notices.put(id,notice);
+            String result=store.update(id,manual,download,(binding,box)->post(()->{
+                if(!binding.valid()||!m.resumed)return;
+                unlock(box,name(id),(raw,key)->{
+                    String message=binding.apply(raw,key);
+                    post(()->m.message(message));
                 });
-            }catch(Exception|StackOverflowError failure){
-                post(()->{
-                    if(!current(id,revision,feed))return;
-                    // Retry a transient failure in one hour, not on every activity resume.
-                    prefs.edit().putLong("checked."+id,System.currentTimeMillis()-SourceFeed.DAY+3600000L).apply();
-                    if(manual)m.message(failure instanceof SourceDownload.ShareProblem||failure instanceof SourceEnvelope.Problem?
-                        failure.getMessage():"检查失败，已保留当前音源");
-                });
-            }finally{post(()->{checking.remove(id);m.updates.prompt();});}
-        });
-    }
-    private void compareFeed(String id,String revision,String feed,boolean manual,String raw,String wrapped)throws Exception{
-        if(!current(id,revision,feed)||!enabled(id))return;
-        String hash=SourceFeed.digest(raw),version=SourceFeed.version(raw);
-        boolean changed=!hash.equals(prefs.getString("digest."+id,""));
-        String previous=prefs.getString("version."+id,"");
-        boolean older=changed&&SourceFeed.older(previous,version);
-        JSONObject update=changed&&!older?SourceFormat.parse(raw):null;
-        boolean playlist="歌单".equals(prefs.getString("kind."+id,""));
-        if(update!=null&&playlist!=update.has("tracks"))throw new IOException();
-        if(!changed&&wrapped!=null&&!prefs.getBoolean("protected."+id,false))
-            protectExisting(id,revision,feed);
-        post(()->{
-            if(!current(id,revision,feed)||!enabled(id))return;
-            SharedPreferences.Editor edit=prefs.edit().putBoolean("pending."+id,update!=null);
-            // Until the dialog is shown a cold start must be allowed to rediscover the change.
-            if(update==null)edit.putLong("checked."+id,System.currentTimeMillis());
-            else edit.remove("checked."+id);
-            if(!changed&&wrapped!=null)edit.putString("unlock."+id,wrapped).remove("locked."+id);
-            edit.apply();
-            if(update==null){
-                if(manual&&m.resumed)m.message(older?"远端版本较旧，已保留当前版本":
-                    wrapped!=null?"已解锁，当前音源已是最新版本":"已是最新内容");
-                return;
-            }
-            String change=previous.isEmpty()||version.isEmpty()||version.equals(previous)?
-                "内容已变化":previous+" → "+version;
-            FeedNotice notice=new FeedNotice(id,revision,feed,null,raw,wrapped,change);
-            if(manual&&m.resumed)showUpdates(Collections.singletonList(notice),true);
-            else{notices.put(id,notice);m.updates.prompt();}
-        });
-    }
-
-    // Keep only the verified download in memory. Revalidate the binding before showing or applying it.
-    private final class FeedNotice {
-        final String id,revision,feed,raw,wrapped,change;
-        final SourceEnvelope box;
-        FeedNotice(String id,String revision,String feed,SourceEnvelope box,String raw,String wrapped,String change){
-            this.id=id;this.revision=revision;this.feed=feed;this.box=box;
-            this.raw=raw;this.wrapped=wrapped;this.change=change;
-        }
-        String name(){return prefs.getString(id,"");}
-        boolean valid(){return enabled(id)&&current(id,revision,feed);}
-        boolean playing(){return m.song!=null&&id.equals(m.song.item.id);}
-    }
-    private void acknowledged(List<FeedNotice> items){
-        SharedPreferences.Editor edit=prefs.edit();
-        long now=System.currentTimeMillis();
-        for(FeedNotice f:items){notices.remove(f.id);edit.putLong("checked."+f.id,now);}
-        edit.apply();
-    }
-    void showPending(){
-        if(closed||!checking.isEmpty()||notices.isEmpty())return;
-        List<FeedNotice> ready=new ArrayList<>(),locked=new ArrayList<>();
-        notices.values().removeIf(f->!f.valid());
-        for(FeedNotice f:notices.values())(f.box==null?ready:locked).add(f);
-        if(!ready.isEmpty())showUpdates(ready,false);
-        else if(!locked.isEmpty()){
-            List<String> names=new ArrayList<>();
-            for(FeedNotice f:locked)names.add(f.name());
-            new LumaDialog(m).setTitle("音源订阅需要密码")
-                .setMessage(String.join("、",names)+"\n解锁后才能检查更新。选择稍后可继续使用当前版本。")
-                .setNegativeButton("稍后",null).setPositiveButton("输入密码",(d,i)->unlockNotices(locked)).show();
-            acknowledged(locked);
-        }
-    }
-    private void unlockNotices(List<FeedNotice> items){
-        passwordDialog("解锁音源 · "+items.get(0).name(),"密码仅在此设备上使用。同一密码可解锁本批多个音源。",
-            chars->{
-                List<Job> jobs=new ArrayList<>();
-                for(FeedNotice f:items){
-                    if(!f.valid())continue;
-                    try{
-                        SourceEnvelope.Opened opened=f.box.unlock(chars);
-                        String raw=opened.text,wrapped=Library.crypt(opened.key,true);
-                        jobs.add(()->compareFeed(f.id,f.revision,f.feed,false,raw,wrapped));
-                    }catch(SourceEnvelope.Problem e){if(jobs.isEmpty())throw e;}
-                }
-                return ()->{
-                    if(jobs.size()<items.size())m.message("部分音源未解锁，可在音源管理中单独输入密码");
-                    applying=true;
-                    worker.execute(()->{
-                        try{
-                            for(Job job:jobs)try{job.run();}
-                            catch(Exception|StackOverflowError e){post(()->m.message("音源格式异常，已保留原音源"));}
-                        }finally{post(this::finishedUpdates);}
-                    });
-                };
-            },null,null);
-    }
-    private void showUpdates(List<FeedNotice> items,boolean manual){
-        FeedNotice first=items.get(0);
-        if(items.size()==1){
-            String info=first.change+"\n"+("歌单".equals(prefs.getString("kind."+first.id,""))?
-                "确认后将替换当前歌单。":"确认后将检测新脚本并重新授权。")+
-                (first.playing()?"\n更新会停止该音源的当前播放。":"");
-            new LumaDialog(m).setTitle("音源有更新 · "+first.name()).setMessage(info)
-                .setNegativeButton("稍后",null).setPositiveButton(manual?"确认更新":"立即更新",
-                    (d,i)->applyUpdates(items)).show();
-        }else{
-            String[] labels=new String[items.size()];
-            boolean[] selected=new boolean[items.size()];
-            for(int i=0;i<items.size();i++){
-                FeedNotice f=items.get(i);
-                labels[i]=f.name()+" · "+f.change+(f.playing()?"\n更新会停止当前播放":"");
-                selected[i]=!f.playing();
-            }
-            AlertDialog dialog=new LumaDialog(m).setTitle(items.size()+" 个音源有更新")
-                .setMultiChoiceItems(labels,selected,(d,i,on)->selected[i]=on)
-                .setNegativeButton("稍后",null).setPositiveButton("立即更新",null).show();
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-                List<FeedNotice> chosen=new ArrayList<>();
-                for(int i=0;i<selected.length;i++)if(selected[i])chosen.add(items.get(i));
-                if(chosen.isEmpty()){m.message("请至少选择一个音源");return;}
-                dialog.dismiss();applyUpdates(chosen);
-            });
-        }
-        acknowledged(items);
-    }
-    private void finishedUpdates(){applying=false;m.updates.prompt();}
-    private void applyUpdates(List<FeedNotice> items){
-        if(applying){m.message("正在更新音源");return;}
-        applying=true;
-        worker.execute(()->{
-            List<FeedNotice> done=new ArrayList<>();
-            for(FeedNotice f:items){
-                if(!f.valid())continue;
-                try{
-                    install(f.id,SourceFormat.parse(f.raw),f.raw,f.feed,f.revision,f.feed,f.wrapped,true);
-                    if(!f.revision.equals(prefs.getString("rev."+f.id,"")))done.add(f);
-                }catch(Exception|StackOverflowError e){/* Keep this source and continue with the rest. */}
-            }
+            }));
             post(()->{
-                for(FeedNotice f:done)stop(f.id,false);
-                if(!done.isEmpty())m.sources.refresh();
-                if(done.isEmpty())m.message("更新未完成，已保留原音源");
-                else if(items.size()==1)m.message(items.get(0).name()+" 已更新");
-                else m.message("已更新 "+done.size()+" / "+items.size()+" 个音源"+
-                    (done.size()<items.size()?"，其余保留原版本":""));
-                finishedUpdates();
+                if(manual&&m.resumed&&!result.isEmpty()&&!prefs.contains("request."+id))m.message(result);
+                m.updates.prompt();
             });
         });
+    }
+    // Never open a window from the job. The existing foreground prompt queue waits for focus.
+    void showPending(){
+        if(closed||prompting||!m.resumed||!m.hasWindowFocus())return;
+        for(String key:prefs.getAll().keySet()){
+            if(!key.startsWith("request."))continue;
+            String id=key.substring(8),host=prefs.getString(key,"");
+            SourceStore.Binding binding=store.new Binding(id);
+            if(!binding.valid()||host.isEmpty())continue;
+            prompting=true;
+            new LumaDialog(m).setTitle("允许音源访问此域名？")
+                .setMessage(host+"\n\n「"+name(id)+"」更新需要访问此域名，可能发送搜索词和选曲信息。拒绝将保留当前版本。")
+                .setPositiveButton("允许此域名",(d,i)->{
+                    synchronized(SourceStore.class){
+                        if(!binding.valid()||!host.equals(prefs.getString(key,"")))return;
+                        rememberHost(id,host);
+                        prefs.edit().remove(key).remove("checked."+id).apply();
+                    }
+                    checkFeed(id,false);
+                })
+                .setNegativeButton("拒绝",null)
+                .setOnDismissListener(d->{
+                    synchronized(SourceStore.class){
+                        if(binding.valid()&&host.equals(prefs.getString(key,"")))prefs.edit().remove(key).apply();
+                    }
+                    prompting=false;
+                    m.updates.prompt();
+                }).show();
+            return;
+        }
+    }
+    private void rememberHost(String id,String host){
+        synchronized(SourceStore.class){
+            Set<String> hosts=new HashSet<>(prefs.getStringSet("hosts."+id,Collections.emptySet()));
+            hosts.add(host);prefs.edit().putStringSet("hosts."+id,hosts).apply();
+        }
     }
 
     private void post(Runnable action){m.runOnUiThread(()->{if(!closed&&!m.isFinishing())action.run();});}
@@ -297,33 +176,23 @@ final class Online {
     void labels(Map<String,String> labels){
         for(String id:prefs.getAll().keySet())if(is(id))labels.put(id,prefs.getString(id,""));
     }
-    private static final String PRIVATE_ROOT="LUMA-PRIVATE:";
     private void protectExisting(String id,String revision,String feed)throws Exception{
         if(!current(id,revision,feed)||prefs.getBoolean("protected."+id,false))return;
         JSONObject data=read(id,"");
-        if(!current(id,revision,feed))return;
-        save(id,"",data,true);
-        prefs.edit().putBoolean("protected."+id,true).apply();
+        synchronized(SourceStore.class){
+            if(!current(id,revision,feed))return;
+            save(id,"",data,true);
+            prefs.edit().putBoolean("protected."+id,true).apply();
+        }
     }
     private void save(String id,String path,JSONObject value)throws Exception{
         save(id,path,value,path.isEmpty()&&prefs.getBoolean("protected."+id,false));
     }
     private void save(String id,String path,JSONObject value,boolean protect)throws Exception{
-        String raw=value.toString();
-        if(raw==null||raw.length()>600000)throw new IOException();
-        if(protect)raw=PRIVATE_ROOT+Library.crypt(raw,true);
-        store.getWritableDatabase().execSQL("INSERT OR REPLACE INTO payload VALUES(?,?,?)",
-                new Object[]{id,path,raw});
+        store.save(id,path,value,protect);
     }
-    private JSONObject read(String id,String path)throws Exception{
-        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT data FROM payload WHERE source=? AND path=?",new String[]{id,path})){
-            if(!c.moveToFirst())throw new IOException();
-            String raw=c.getString(0);
-            if(raw.startsWith(PRIVATE_ROOT))raw=Library.crypt(raw.substring(PRIVATE_ROOT.length()),false);
-            return new JSONObject(raw);
-        }
-    }
-    boolean enabled(String id){return prefs.contains(id)&&!prefs.getBoolean("off."+id,false);}
+    private JSONObject read(String id,String path)throws Exception{return store.read(id,path);}
+    boolean enabled(String id){return SourceStore.enabled(prefs,id);}
     LyricSources.Target lyricTarget(Song song){
         if(!is(song.id)||!isLx(song.id))return null;
         try{
@@ -353,26 +222,30 @@ final class Online {
             if(closed||Thread.currentThread().isInterrupted()||id!=null&&
                     (!enabled(id)||!revision.equals(prefs.getString("rev."+id,""))))throw new IOException();
         }
+        boolean subscribing;
+        boolean unrestricted(){return !subscribing&&!subscribed(id)&&allowAll();}
         public synchronized void allow(String host)throws IOException{
             check();
             if(refused.contains(host))throw new WebAudio.Problem("当前接口已拒绝请求或限流");
-            if(allowAll())return;
+            if(unrestricted())return;
             if(added.contains(host)||(id!=null&&prefs.getStringSet("hosts."+id,Collections.emptySet()).contains(host)))return;
             if(denied.contains(host)||added.size()+denied.size()>=4){restricted=true;throw new IOException();}
             CompletableFuture<Boolean> answer=new CompletableFuture<>();
             network.waiting(answer);
             post(()->{
                 if(!m.resumed||answer.isDone()){answer.complete(false);return;}
-                if(allowAll()){answer.complete(true);return;}
-                AlertDialog dialog=new LumaDialog(m).setTitle("允许音源访问此域名？")
-                    .setMessage(host+"\n\n「"+name+"」可发送搜索词和选曲信息。选「以后全部允许」后，所有音源可访问公网 HTTPS，不再逐个询问。可在设置中关闭。")
+                if(unrestricted()){answer.complete(true);return;}
+                boolean bound=subscribing||subscribed(id);
+                AlertDialog.Builder builder=new LumaDialog(m).setTitle("允许音源访问此域名？")
+                    .setMessage(host+"\n\n「"+name+"」可发送搜索词和选曲信息。"+(bound?"同一订阅更新后保留此授权。":"选「以后全部允许」后，未订阅音源将不再逐个询问。"))
                     .setPositiveButton("允许此域名",(d,i)->answer.complete(true))
-                    .setNeutralButton("以后全部允许",(d,i)->{
+                    .setNegativeButton("拒绝",null).setOnDismissListener(d->answer.complete(false));
+                if(!bound)builder.setNeutralButton("以后全部允许",(d,i)->{
                         if(answer.isDone())return;
                         m.prefs.edit().putBoolean("publicSourceAccess",true).apply();
                         answer.complete(true);
-                    })
-                    .setNegativeButton("拒绝",null).setOnDismissListener(d->answer.complete(false)).show();
+                    });
+                AlertDialog dialog=builder.show();
                 answer.thenRun(()->post(()->dialog.dismiss()));
             });
             boolean ok=false;
@@ -380,12 +253,9 @@ final class Online {
             finally{answer.complete(false);}
             check();
             if(!ok){denied.add(host);throw new WebAudio.Problem("未授权域名，请在前台重试");}
-            if(allowAll())return;
+            if(unrestricted())return;
             added.add(host);
-            if(id!=null){
-                Set<String> hosts=new HashSet<>(prefs.getStringSet("hosts."+id,Collections.emptySet()));
-                hosts.add(host);prefs.edit().putStringSet("hosts."+id,hosts).apply();
-            }
+            if(id!=null)synchronized(SourceStore.class){check();rememberHost(id,host);}
         }
         JSONObject call(JSONObject data,JSONObject args)throws Exception{
             check();
@@ -674,7 +544,12 @@ final class Online {
         if(!server)actions.add(subscribed(id)?"订阅更新 · "+feedLabel(id):"绑定订阅链接");
         m.shelf.select(prefs.getString(id,""),actions.toArray(new String[0]),i->{
             if(i==count){feedMenu(id);return;}
-            if(i==0){prefs.edit().putBoolean("off."+id,on).apply();if(on)stop(id,false);open();}
+            if(i==0){
+                synchronized(SourceStore.class){prefs.edit().putBoolean("off."+id,on).apply();}
+                if(on)stop(id,false);
+                else if(subscribed(id)&&SourceFeed.due(System.currentTimeMillis(),prefs.getLong("checked."+id,0)))checkFeed(id,false);
+                open();
+            }
             if(i==1)m.shelf.input("重命名","新名称",s->{prefs.edit().putString(id,SourceFormat.label(s)).apply();open();});
             if(i==2){if(server)serverForm(id,kind);else importMenu(id);}
             if(i==3){
@@ -687,10 +562,12 @@ final class Online {
                 }
                 String hosts=String.join("\n",prefs.getStringSet("hosts."+id,Collections.emptySet()));
                 new LumaDialog(m).setTitle("已授权域名").setMessage(
-                    (allowAll()?"已允许全部公网 HTTPS。撤销单独授权前将关闭全局开关。\n\n":"")+(hosts.isEmpty()?"暂无单独授权":hosts))
+                    (allowAll()&&!subscribed(id)?"已允许全部公网 HTTPS。撤销单独授权前将关闭全局开关。\n\n":"")+(hosts.isEmpty()?"暂无单独授权":hosts))
                     .setPositiveButton("全部撤销",(d,n)->{
-                        m.prefs.edit().putBoolean("publicSourceAccess",false).apply();
-                        prefs.edit().remove("hosts."+id).putString("rev."+id,UUID.randomUUID().toString()).apply();
+                        if(!subscribed(id))m.prefs.edit().putBoolean("publicSourceAccess",false).apply();
+                        synchronized(SourceStore.class){
+                            prefs.edit().remove("hosts."+id).remove("request."+id).putString("rev."+id,UUID.randomUUID().toString()).apply();
+                        }
                         stop(id,false);open();
                     }).setNegativeButton("返回",null).show();
             }
@@ -698,7 +575,8 @@ final class Online {
                 .setPositiveButton("移除",(d,n)->{
                     SharedPreferences.Editor edit=prefs.edit();
                     for(String key:new String[]{"","rev.","off.","hosts.","quality.","kind.","search.","platform.","protected."})edit.remove(key+id);
-                    forgetFeed(edit,id);edit.apply();stop(id,true);
+                    synchronized(SourceStore.class){forgetFeed(edit,id);edit.apply();}
+                    stop(id,true);
                     run("清理失败",()->store.getWritableDatabase().delete("payload","source=?",new String[]{id}));
                     m.shelf.serial.execute(()->{m.shelf.db.remove(id);post(m.shelf::changed);});open();
                 }).setNegativeButton("取消",null).show();
@@ -901,7 +779,7 @@ final class Online {
                     labels[i]=item.label()+(item.wrapped==null?"":" · 已解锁");
                 }
                 int skipped=batch.items.size()-choices.size();
-                AlertDialog dialog=new LumaDialog(m).setTitle("选择可信音源 · "+choices.size()+" 个可导入"+
+                AlertDialog dialog=new LumaDialog(m).setTitle("选择可信音源 · 订阅后每天自动更新，新域名需授权 · "+choices.size()+" 个可导入"+
                         (skipped==0?"":"，跳过 "+skipped+" 个"))
                     .setMultiChoiceItems(labels,selected,(d,i,on)->selected[i]=on)
                     .setNegativeButton("取消",null).setNeutralButton("仅导入",null).setPositiveButton("导入并订阅",null).show();
@@ -1070,7 +948,7 @@ final class Online {
         String version=SourceFeed.version(raw);
         String title=(id==null?"导入":"更新")+" · "+data.optString("name")+(version.isEmpty()?"":" · "+version);
         if(wrapped!=null)note="已解锁加密音源。\n"+note;
-        if(address!=null)note+="\n订阅后将加密保存链接，使用应用时每天检查一次，确认后才更新。";
+        if(address!=null)note+="\n订阅后将加密保存链接，每天在后台自动更新。新域名需要授权。";
         if(prior!=null)note+="\n仅导入将取消原订阅。";
         String message=note;
         post(()->{
@@ -1089,9 +967,11 @@ final class Online {
                 // Bind existing local scripts without reloading them or stopping playback.
                 if(wrapped!=null)protectExisting(id,revision,prior);
                 post(()->{
-                    if(!current(id,revision,prior))return;
-                    SharedPreferences.Editor edit=prefs.edit();
-                    recordFeed(edit,id,raw,encrypted,wrapped);edit.apply();
+                    synchronized(SourceStore.class){
+                        if(!current(id,revision,prior))return;
+                        SharedPreferences.Editor edit=prefs.edit();
+                        recordFeed(edit,id,raw,encrypted,wrapped);edit.apply();
+                    }
                     m.message("已订阅，当前音源内容一致");open();
                 });
                 return;
@@ -1099,7 +979,7 @@ final class Online {
             install(id,data,raw,encrypted,revision,prior,wrapped);
         });
     }
-    private void recordFeed(SharedPreferences.Editor edit,String id,String raw,String encrypted,String wrapped){
+    static void recordFeed(SharedPreferences.Editor edit,String id,String raw,String encrypted,String wrapped){
         forgetFeed(edit,id);
         if(encrypted!=null&&wrapped!=null)edit.putString("unlock."+id,wrapped);
         if(encrypted!=null)edit.putString("feed."+id,encrypted).putString("digest."+id,SourceFeed.digest(raw))
@@ -1115,30 +995,27 @@ final class Online {
         String id=old==null?"web-"+UUID.randomUUID():old;
         if(old!=null&&!current(old,revision,prior))throw new IOException();
         Grant g=new Grant(null,data.getString("name"));
+        g.subscribing=encrypted!=null;
         if(data.has("script")){
             JSONObject info=g.call(data,new JSONObject().put("op","init"));
-            String kind=info.getString("kind");
-            if("LX".equals(kind)&&info.getJSONObject("sources").length()>0){
-                data.put("sources",info.getJSONObject("sources"));
-                if(info.optBoolean("losslessFirst"))data.put("losslessFirst",true);
-            }
-            else if("MusicFree".equals(kind))data.put("name",SourceFormat.label(info.optString("name",g.name))).put("caps",info);
-            else throw new IOException();
-            data.put("kind",kind);
+            SourceStore.capabilities(data,info);
         }
         String name=data.getString("name"),kind=data.getString("kind");
-        if(old!=null&&!kind.equals(prefs.getString("kind."+old,"")))throw new IOException();
-        if(name.isEmpty()||closed||old!=null&&!current(old,revision,prior))throw new IOException();
-        if(old!=null&&encrypted!=null&&encrypted.equals(prior)&&!enabled(id))return;
-        String display=old!=null&&!prefs.getString(id,"").equals(read(id,"").optString("name"))?prefs.getString(id,name):name;
-        boolean protect=wrapped!=null||prefs.getBoolean("protected."+id,false);
-        save(id,"",data,protect);
-        SharedPreferences.Editor edit=prefs.edit();
-        edit.putBoolean("protected."+id,protect);
-        recordFeed(edit,id,raw,encrypted,wrapped);
-        edit.putString(id,display).putString("kind."+id,kind).putString("rev."+id,UUID.randomUUID().toString())
-            .putBoolean("search."+id,!"MusicFree".equals(kind)||data.getJSONObject("caps").optBoolean("search"))
-            .putStringSet("hosts."+id,g.added).apply();
+        String display;
+        synchronized(SourceStore.class){
+            if(old!=null&&!kind.equals(prefs.getString("kind."+old,"")))throw new IOException();
+            if(name.isEmpty()||closed||old!=null&&!current(old,revision,prior))throw new IOException();
+            if(old!=null&&encrypted!=null&&encrypted.equals(prior)&&!enabled(id))return;
+            display=old!=null&&!prefs.getString(id,"").equals(read(id,"").optString("name"))?prefs.getString(id,name):name;
+            boolean protect=wrapped!=null||prefs.getBoolean("protected."+id,false);
+            save(id,"",data,protect);
+            SharedPreferences.Editor edit=prefs.edit();
+            edit.putBoolean("protected."+id,protect);
+            recordFeed(edit,id,raw,encrypted,wrapped);
+            edit.putString(id,display).putString("kind."+id,kind).putString("rev."+id,UUID.randomUUID().toString())
+                .putBoolean("search."+id,!"MusicFree".equals(kind)||data.getJSONObject("caps").optBoolean("search"))
+                .putStringSet("hosts."+id,g.added).apply();
+        }
         if(batch)return;
         post(()->{
             if(old!=null)stop(old,false);
@@ -1203,8 +1080,11 @@ final class Online {
             if(caps==null){
                 // Upgrade existing sources without requiring another file import.
                 caps=g.call(data,new JSONObject().put("op","init"));
-                save(id,"",data.put("caps",caps));
-                prefs.edit().putBoolean("search."+id,caps.optBoolean("search")).apply();
+                synchronized(SourceStore.class){
+                    g.check();
+                    save(id,"",data.put("caps",caps));
+                    prefs.edit().putBoolean("search."+id,caps.optBoolean("search")).apply();
+                }
             }
             ArrayList<String> names=new ArrayList<>();
             ArrayList<Runnable> actions=new ArrayList<>();

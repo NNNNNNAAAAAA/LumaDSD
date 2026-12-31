@@ -1455,40 +1455,29 @@ public class TvKeys extends Instrumentation {
             m.online.foreground(true);
             prefs.edit().putBoolean("autoCheck",true).apply();
             m.updates.check(false);
+            sources.edit().putBoolean("off."+c,true).remove("checked."+a).remove("checked."+b).remove("checked."+c).apply();
             for(String id:ids)m.online.checkFeed(id,false);
             m.resumed=false;
         });
-        until(()->reads.get()>0&&sources.getBoolean("pending."+c,false),"background downloads");
-        Thread.sleep(550);
-        check(!prefs.contains("lastCheck")&&!sources.contains("checked."+a),"unseen notices remain due");
-        ui(()->{
-            sources.edit().putBoolean("off."+c,true).apply();
-            m.resumed=true;m.updates.resume();
-        });
+        until(()->reads.get()>0&&"1.2.0".equals(sources.getString("version."+b,"")),"silent install");
+        check(!prefs.contains("lastCheck"),"app notice still due");
+        ui(()->{m.resumed=true;m.updates.resume();});
         Thread.sleep(650);
         noticeText("已打开的菜单");
-        check(!prefs.contains("lastCheck")&&!sources.contains("checked."+b),"modal not covered");
+        check(!prefs.contains("lastCheck"),"modal not covered");
         tap("收起");
         noticeText("发现正式版 2.0.0");
-        noticeText("立即更新");
-        check(!sources.contains("checked."+a),"one dialog at a time");
         tap("稍后");
-        noticeText("2 个音源有更新");
-        noticeText("Amber");noticeText("Indigo");noticeText("更新会停止当前播放");
-        tap("立即更新");
-        until(()->"1.2.0".equals(sources.getString("version."+b,"")),"selected update applied");
         check("1.0.0".equals(sources.getString("version."+a,""))&&"1.0.0".equals(sources.getString("version."+c,"")),"playing and disabled skipped");
         ui(()->{
             check(m.song!=null&&!m.song.cancelled&&!m.song.paused,"uninterrupted playback");
+            m.song=null;
+            m.online.checkFeed(a,false);
             m.updates.check(false);m.updates.prompt();
         });
+        until(()->"1.2.0".equals(sources.getString("version."+a,"")),"applied after playback");
         Thread.sleep(600);
-        ui(()->check(m.hasWindowFocus()&&reads.get()==1,"deferred until next daily check"));
-        ui(()->m.online.checkFeed(a,false));
-        noticeText("音源有更新 · Amber");noticeText("1.0.0 → 1.2.0");
-        tap("稍后");
-        ui(()->check(m.song!=null&&!m.song.cancelled&&!m.song.paused,"single notice preserves playback"));
-        check("1.0.0".equals(sources.getString("version."+a,""))&&sources.getBoolean("pending."+a,false),"deferred version retained");
+        ui(()->check(m.hasWindowFocus()&&reads.get()==1,"no feed dialog"));
         ui(()->{prefs.edit().remove("lastCheck").apply();m.updates.check(false);});
         until(()->reads.get()==2,"second check");
         ui(()->{prefs.edit().putBoolean("autoCheck",false).apply();m.updates.autoChanged(false);});
@@ -1525,6 +1514,9 @@ public class TvKeys extends Instrumentation {
         check(sources.getAll().keySet().stream().noneMatch(Online::is),"no import without consent");
         tap("导入并订阅");
         until(()->sources.getAll().containsValue("Demo"),"first source");
+        android.app.job.JobScheduler scheduler=host.getSystemService(android.app.job.JobScheduler.class);
+        until(()->scheduler.getAllPendingJobs().stream().anyMatch(j->j.isPeriodic()&&j.isPersisted()&&
+            j.getService().getClassName().equals(FeedJob.class.getName())&&j.getRequiredNetwork()!=null),"network job scheduled");
         String id=sources.getAll().keySet().stream().filter(Online::is).findFirst().get();
         String sealedKey=sources.getString("unlock."+id,"");
         String stored=sources.getAll().toString();
@@ -1534,8 +1526,11 @@ public class TvKeys extends Instrumentation {
         protectedScript(id,demo);
         String rev=sources.getString("rev."+id,"");
         body.set(next);
-        ui(()->m.online.checkFeed(id,true));tap("确认更新");
-        until(()->!rev.equals(sources.getString("rev."+id,"")),"updated using key");
+        sources.edit().remove("checked."+id).commit();
+        try(SourceStore background=new SourceStore(host)){
+            background.update(id,false,url->body.get(),null);
+        }
+        until(()->!rev.equals(sources.getString("rev."+id,"")),"updated using key without activity");
         check("1.1.0".equals(sources.getString("version."+id,"")),"verified version");
         String now=sources.getString("rev."+id,"");
         body.set(changed.replace("1.1.0","1.2.0"));
@@ -1545,9 +1540,10 @@ public class TvKeys extends Instrumentation {
         check(now.equals(sources.getString("rev."+id,""))&&!sources.getBoolean("pending."+id,false),"no downgrade");
         foregroundPlayer();
         body.set(next.substring(0,50)+(next.charAt(50)=='a'?"b":"a")+next.substring(51));
+        sources.edit().remove("checked."+id).commit();
         ui(()->{m.online.foreground(true);m.online.checkFeed(id,false);});
         until(()->sources.getBoolean("locked."+id,false),"corrupt update requires action");
-        noticeText("音源订阅需要密码");tap("稍后");
+        ui(()->check(m.hasWindowFocus(),"no automatic password prompt"));
         check(now.equals(sources.getString("rev."+id,""))&&sealedKey.equals(sources.getString("unlock."+id,"")),"old source retained");
         protectedScript(id,changed);
         body.set(next);
@@ -1555,6 +1551,8 @@ public class TvKeys extends Instrumentation {
         until(()->!sources.contains("locked."+id),"valid file available again");
         ui(()->m.online.feedMenu(id));tap("取消订阅并保留音源");
         until(()->!sources.contains("feed."+id),"cancel");
+        until(()->scheduler.getAllPendingJobs().stream().noneMatch(j->
+            j.getService().getClassName().equals(FeedJob.class.getName())),"no job after last unsubscribe");
         check(!sources.contains("unlock."+id)&&sources.contains(id),"unsubscribe drops key but keeps source");
         protectedScript(id,changed);
         // A pre-existing plaintext subscription must be upgraded in place with no reinstallation.
@@ -1566,13 +1564,26 @@ public class TvKeys extends Instrumentation {
         String revision=sources.getString("rev."+legacy,"");
         foregroundPlayer();
         body.set(next);
+        sources.edit().remove("checked."+legacy).commit();
         ui(()->m.online.checkFeed(legacy,false));
         until(()->sources.getBoolean("locked."+legacy,false),"automatic check requests manual unlock");
         check(!sources.contains("unlock."+legacy),"no key reuse across subscriptions");
-        noticeText("音源订阅需要密码");tap("输入密码");typePassword(pass,false);
+        ui(()->m.online.checkFeed(legacy,true));typePassword(pass,false);
         until(()->sources.contains("unlock."+legacy)&&!sources.contains("locked."+legacy),"migration");
         check(revision.equals(sources.getString("rev."+legacy,"")),"same script not restarted");
         protectedScript(legacy,changed);
+        sources.edit().remove("unlock."+legacy).putBoolean("locked."+legacy,true).commit();
+        String requesting=changed.replace("1.1.0","1.2.0")+"\nfetch('https://new.example.org/a').catch(()=>{});";
+        try(SourceStore background=new SourceStore(host)){
+            background.new Binding(legacy).apply(requesting,sealedKey);
+        }
+        noticeText("new.example.org");
+        check(sealedKey.equals(sources.getString("unlock."+legacy,""))&&!sources.contains("locked."+legacy),
+            "new key retained while waiting for permission");
+        protectedScript(legacy,changed);
+        body.set(sealDemo(changed.replace("1.1.0","1.2.0"),salt,key));
+        tap("允许此域名");
+        until(()->"1.2.0".equals(sources.getString("version."+legacy,"")),"no second unlock after approval");
         log("Locked subscriptions OK: consent, authentication, protected storage, update, tamper, migration, unsubscribe");
     }
     void subscriptions()throws Exception{
@@ -1607,23 +1618,34 @@ public class TvKeys extends Instrumentation {
         check(rev.equals(sources.getString("rev."+id,"")),"rebound without reinstall");
         foregroundPlayer();
         body.set(revised);
-        sources.edit().putString(id,"Alias").putString("quality."+id,"high").remove("checked."+id).commit();
+        sources.edit().putString(id,"Alias").putString("quality."+id,"high").remove("checked."+id)
+            .putStringSet("hosts."+id,java.util.Collections.singleton("old.example.org")).commit();
         ui(()->m.online.foreground(true));
-        until(()->sources.getBoolean("pending."+id,false),"auto detects update");
-        tap("稍后");
-        check(rev.equals(sources.getString("rev."+id,"")),"defer preserved source");
-        ui(()->m.online.checkFeed(id,true));tap("确认更新");
-        until(()->!rev.equals(sources.getString("rev."+id,"")),"updated");
+        until(()->!rev.equals(sources.getString("rev."+id,"")),"updated without consent dialog");
         check("1.1.0".equals(sources.getString("version."+id,""))&&!sources.getBoolean("pending."+id,false),"version");
         check("Alias".equals(sources.getString(id,""))&&"high".equals(sources.getString("quality."+id,"")),"alias and quality");
+        check(sources.getStringSet("hosts."+id,null).contains("old.example.org"),"existing permission retained");
         String updated=sources.getString("rev."+id,"");
         body.set(original);sources.edit().remove("checked."+id).commit();
         ui(()->m.online.checkFeed(id,true));
         until(()->sources.contains("checked."+id),"rollback checked");
         check(!sources.getBoolean("pending."+id,false),"rollback ignored");
         body.set(revised+"\nthrow Error('invalid')");ui(()->m.online.checkFeed(id,true));
-        tap("确认更新");Thread.sleep(1200);
+        Thread.sleep(1200);
         check(updated.equals(sources.getString("rev."+id,"")),"failed script retains last copy");
+        String request="\nfetch('https://new.example.org/a').catch(()=>{});";
+        body.set(revised.replace("1.1.0","1.2.0")+request);
+        sources.edit().remove("checked."+id).commit();
+        host.getSharedPreferences("library",0).edit().putBoolean("publicSourceAccess",true).commit();
+        ui(()->m.online.checkFeed(id,false));
+        noticeText("new.example.org");tap("拒绝");
+        until(()->!sources.contains("request."+id),"dismissed");
+        check(updated.equals(sources.getString("rev."+id,""))&&!sources.getStringSet("hosts."+id,null).contains("new.example.org"),"no grant on refusal");
+        ui(()->m.online.checkFeed(id,true));noticeText("new.example.org");
+        body.set(revised.replace("1.1.0","1.2.0"));
+        tap("允许此域名");
+        until(()->"1.2.0".equals(sources.getString("version."+id,"")),"resume after approval");
+        check(sources.getStringSet("hosts."+id,null).containsAll(java.util.Arrays.asList("new.example.org","old.example.org")),"both grants retained");
         sources.edit().putBoolean("off."+id,true).commit();
         int n=reads.get();ui(()->m.online.checkFeed(id,true));Thread.sleep(200);
         check(n==reads.get(),"disabled source ignored");

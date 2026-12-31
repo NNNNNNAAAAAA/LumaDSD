@@ -60,7 +60,7 @@ public class Main extends Activity {
     final Handler timer=new Handler(Looper.getMainLooper());
     final Route.HdmiSlot hdmiSlot=new Route.HdmiSlot();
     Library.Folder current;
-    Engine song;
+    volatile Engine song;
     ListView list;
     TextView title,folder,amount,source,format,play,setting,mode,status,clock,hint,stamp;
     Sleeve sleeve;

@@ -674,12 +674,16 @@ public class TvKeys extends Instrumentation {
     }
     void tap(String text)throws Exception{
         long end=SystemClock.elapsedRealtime()+6000;
+        android.graphics.Rect previous=new android.graphics.Rect();
         while(SystemClock.elapsedRealtime()<end){
             android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
             if(root!=null&&host.getPackageName().equals(String.valueOf(root.getPackageName()))){
                 for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(text)){
                     if(!text.equals(String.valueOf(node.getText()))&&!text.equals(String.valueOf(node.getContentDescription())))continue;
                     android.graphics.Rect r=new android.graphics.Rect();node.getBoundsInScreen(r);
+                    // The alert resizes after onShow, especially when the password IME is closing.
+                    if(r.isEmpty()||!node.isVisibleToUser()||!node.isEnabled())continue;
+                    if(!previous.equals(r)){previous.set(r);break;}
                     long t=SystemClock.uptimeMillis();
                     for(int type:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){
                         MotionEvent e=MotionEvent.obtain(t,SystemClock.uptimeMillis(),type,r.centerX(),r.centerY(),0);
